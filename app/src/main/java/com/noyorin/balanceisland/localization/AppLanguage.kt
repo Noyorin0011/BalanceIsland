@@ -7,6 +7,10 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Build
 import android.os.LocaleList
+import androidx.core.content.edit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 enum class AppLanguage(val tag: String) {
@@ -21,6 +25,12 @@ enum class AppLanguage(val tag: String) {
 object AppLanguagePreferences {
     private const val PREFS_NAME = "language_settings"
     private const val KEY_LANGUAGE = "app_language"
+    private val _languageFlow = MutableStateFlow(AppLanguage.SYSTEM)
+    val languageFlow: StateFlow<AppLanguage> = _languageFlow.asStateFlow()
+
+    fun init(context: Context) {
+        _languageFlow.value = current(context.applicationContext)
+    }
 
     fun current(context: Context): AppLanguage = runCatching {
         val saved = AppLanguage.valueOf(
@@ -47,15 +57,17 @@ object AppLanguagePreferences {
     }.getOrDefault(AppLanguage.SYSTEM)
 
     fun set(context: Context, language: AppLanguage) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_LANGUAGE, language.name).apply()
+        val appContext = context.applicationContext
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit { putString(KEY_LANGUAGE, language.name) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.getSystemService(LocaleManager::class.java).applicationLocales =
+            appContext.getSystemService(LocaleManager::class.java).applicationLocales =
                 if (language == AppLanguage.SYSTEM) LocaleList.getEmptyLocaleList()
                 else LocaleList.forLanguageTags(language.tag)
         }
-        context.applicationContext.sendBroadcast(
-            Intent(ACTION_LANGUAGE_CHANGED).setPackage(context.packageName)
+        _languageFlow.value = language
+        appContext.sendBroadcast(
+            Intent(ACTION_LANGUAGE_CHANGED).setPackage(appContext.packageName)
         )
     }
 
@@ -65,11 +77,19 @@ object AppLanguagePreferences {
             return base
         }
         val locale = if (language == AppLanguage.SYSTEM) {
-            Resources.getSystem().configuration.locales[0]
+            val systemResources: Resources? = Resources.getSystem()
+            val systemLocales = systemResources?.configuration?.locales
+            if (systemLocales != null && !systemLocales.isEmpty) {
+                systemLocales[0]
+            } else {
+                Locale.getDefault()
+            }
         } else {
             Locale.forLanguageTag(language.tag)
         }
-        val configuration = Configuration(base.resources.configuration)
+        val baseResources: Resources? = base.resources
+        val baseConfig = baseResources?.configuration ?: return base
+        val configuration = Configuration(baseConfig)
         configuration.setLocale(locale)
         configuration.setLocales(LocaleList(locale))
         return base.createConfigurationContext(configuration)

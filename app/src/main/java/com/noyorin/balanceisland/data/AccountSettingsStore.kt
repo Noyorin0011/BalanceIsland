@@ -1,16 +1,23 @@
 package com.noyorin.balanceisland.data
 
 import android.content.Context
-import android.content.Intent
+import androidx.core.content.edit
 import com.noyorin.balanceisland.R
 import com.noyorin.balanceisland.localization.AppLanguagePreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 /** Per-account balance override, warning threshold and notification cadence. */
 class AccountSettingsStore(context: Context) {
     private val appContext = context.applicationContext
     private val strings get() = AppLanguagePreferences.wrap(appContext)
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val _settingsRevision = MutableStateFlow(0L)
+    val settingsRevision: StateFlow<Long> = _settingsRevision.asStateFlow()
+
+    var onSettingsChanged: (() -> Unit)? = null
 
     fun get(credentialId: String): AccountBalanceSettings {
         val raw = prefs.getString(settingsKey(credentialId), null)
@@ -50,7 +57,8 @@ class AccountSettingsStore(context: Context) {
                 anomalyCooldownMinutes = json.optInt(
                     "anomalyCooldownMinutes",
                     DEFAULT_ANOMALY_COOLDOWN_MINUTES
-                ).coerceIn(MIN_COOLDOWN_MINUTES, MAX_COOLDOWN_MINUTES)
+                ).coerceIn(MIN_COOLDOWN_MINUTES, MAX_COOLDOWN_MINUTES),
+                planResetAlertEnabled = json.optBoolean("planResetAlertEnabled", false)
             )
         }.getOrElse { AccountBalanceSettings(credentialId) }
     }
@@ -92,9 +100,10 @@ class AccountSettingsStore(context: Context) {
                     MAX_COOLDOWN_MINUTES
                 )
             )
-        prefs.edit()
-            .putString(settingsKey(settings.credentialId), json.toString())
-            .apply()
+            .put("planResetAlertEnabled", settings.planResetAlertEnabled)
+        prefs.edit {
+            putString(settingsKey(settings.credentialId), json.toString())
+        }
         notifyChanged()
     }
 
@@ -123,14 +132,14 @@ class AccountSettingsStore(context: Context) {
                 "lastAnomalyAtEpochMillis",
                 state.lastAnomalyAtEpochMillis ?: JSONObject.NULL
             )
-        prefs.edit().putString(alertKey(credentialId), json.toString()).apply()
+        prefs.edit { putString(alertKey(credentialId), json.toString()) }
     }
 
     fun remove(credentialId: String) {
-        prefs.edit()
-            .remove(settingsKey(credentialId))
-            .remove(alertKey(credentialId))
-            .apply()
+        prefs.edit {
+            remove(settingsKey(credentialId))
+            remove(alertKey(credentialId))
+        }
         notifyChanged()
     }
 
@@ -138,9 +147,8 @@ class AccountSettingsStore(context: Context) {
     private fun alertKey(id: String) = "account_alert_state_$id"
 
     private fun notifyChanged() {
-        appContext.sendBroadcast(
-            Intent(BalanceRepository.ACTION_BALANCE_UPDATED).setPackage(appContext.packageName)
-        )
+        _settingsRevision.value++
+        onSettingsChanged?.invoke()
     }
 
     companion object {

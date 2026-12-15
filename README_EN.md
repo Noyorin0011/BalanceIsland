@@ -10,15 +10,16 @@ A native Android app that displays balances, budgets, or API-key status for mult
 
 > GitHub Actions builds a Debug APK with JDK 17 and Android SDK 35 when code is pushed to `main`, a pull request is opened, the workflow is run manually, or a `v*` tag is pushed. Only an official `v*` tag that matches the current app version uses repository secrets to build and publish a signed Release APK. See `CODEX_TASK_SPEC.md` for subsequent testing steps.
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full version history. The risks and data boundaries of the unofficial plan-usage reader are documented in [`EXPERIMENTAL_FEATURES.md`](EXPERIMENTAL_FEATURES.md).
+See [`CHANGELOG.md`](CHANGELOG.md) for the full version history.
 
 ## Implemented features
 
-- A Kotlin and Jetpack Compose settings UI organized in a hidden-by-default navigation drawer. Open it with a left-edge gesture or by tapping the title.
+- A compact Material 3 Jetpack Compose settings UI organized with a 4-tab bottom navigation bar (`Overview`, `Accounts & alerts`, `Island display`, `Background & language`).
 - A bottom-right floating action button starts or stops the status-bar island and reflects its current running state.
-- An optional experimental ChatGPT/Codex plan-usage area. Before signing in inside the app, the user must acknowledge the risks of session leakage and private-interface breakage. An HTTP proxy can be enabled specifically for this WebView, and users can separately opt into updates every five minutes while the experimental page remains open. Saved plan windows can join the island rotation as `remaining percentage / time until reset`, appear in the main status-bar preview, and trigger an optional notification when a later read confirms a new reset cycle.
+- First-class **ChatGPT / Codex** quota tracking via native OpenAI OAuth 2.0 (PKCE loopback callback via Chrome Custom Tabs + Device Code fallback) against `https://chatgpt.com/backend-api/wham/usage`, with automatic refresh token rotation encrypted in Android Keystore. Saved plan windows join the island rotation as `remaining percentage / time until reset` and can trigger optional reset-cycle notifications.
+- Generic read-only **Custom JSON Source** for self-hosted services or desktop CLI bridges (for example, calling an official desktop CLI such as `agy usage --json` locally and exposing only sanitized quota/balance JSON). Supports plan quota (`windows[]` / `rate_limit`), monetary balances (`balance` / `today_used`), and budgets (`spent` / `limit`). Public hosts require HTTPS; loopback, RFC1918 LAN, and Tailscale addresses also allow HTTP.
 - A single-line `TYPE_APPLICATION_OVERLAY` status-bar strip that does not depend on vendor-specific cards or private SystemUI APIs.
-- Displays only configured API accounts. Supported providers: DeepSeek, OpenAI, OpenRouter, SiliconFlow, Kimi/Moonshot, Xiaomi MiMo, Anthropic, Google Gemini, and xAI/Grok.
+- Displays only configured API accounts, OpenAI OAuth plan quotas, and Custom JSON feeds across 11 providers: DeepSeek, OpenAI, ChatGPT / Codex, OpenRouter, SiliconFlow, Kimi/Moonshot, Xiaomi MiMo, Anthropic, Google Gemini, xAI/Grok, and Custom JSON.
 - Multiple keys can be stored for one provider; each account is cached, refreshed, and rotated independently.
 - Selectable display formats: balance only, `used today / balance`, or rotation between the two every five seconds.
 - When a provider has only one key and no account note, brackets are hidden automatically to save status-bar width.
@@ -74,6 +75,28 @@ Google Gemini supports both the new Google AI Studio `AQ.` Authorization Key and
 
 For providers that expose a balance but no daily billing endpoint, the app stores the day's earliest balance, latest balance, and recognized top-up increases locally, then estimates consumption from decreases. Statistics start only when enabled. Midnight recovery and long periods offline can make the figure approximate, so the UI explicitly labels it “estimated used today.”
 
+## Custom JSON Source (balances & desktop bridges)
+
+Configure a read-only URL (and optional `Bearer` token or custom `Header: Value`, stored encrypted in Android Keystore) under **Accounts & alerts → Custom JSON Source**. Two compact payload shapes are auto-detected:
+
+- **Plan / Quota JSON** (for desktop CLI bridges such as `agy usage --json` wrappers):
+
+```json
+{
+  "plan_type": "Pro",
+  "windows": [
+    {"label": "Gemini", "remaining_percent": 82, "reset_at": 1766000000, "window_seconds": 18000},
+    {"label": "Claude", "remaining_percent": 45, "reset_after_seconds": 14400}
+  ]
+}
+```
+
+- **Balance / Budget JSON**:
+
+```json
+{"balance": 12.34, "currency": "USD", "today_used": 1.20, "note": "Bridge OK"}
+```
+
 ## Building
 
 Recommended environment: Android Studio, JDK 17, and Android SDK 35. See [`BUILDING.md`](BUILDING.md) for complete first-time setup, command-line builds, APK output locations, release signing, and GitHub Actions details.
@@ -97,15 +120,14 @@ The default APK output is `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Usage
 
-1. Tap the title or swipe from the left edge to open the navigation drawer.
-2. Under “Accounts & alerts,” choose a provider, optionally enter an account note, and paste the key. Enter `0` for the recommended refresh interval or choose `1–1440` minutes, then tap “Add & test.” Repeat to add more accounts.
-3. On the same page, edit each account's refresh interval, warning threshold, balance-drop step, abnormal-change thresholds, cooldown, and optional manual balance.
-4. Under “Background & language,” configure the scheduler check interval, automatic hiding, automatic recovery, Quick Settings tile, and interface language.
-5. Under “Island display” → “Displayed accounts,” choose automatic rotation, a custom rotation group, a pinned provider, or “Pin ChatGPT/Codex plan usage,” then configure content, position, width, and text style. Automatic rotation includes all configured API accounts and saved plan usage. Custom groups can combine either source or contain plan usage only.
+1. Switch tabs using the bottom navigation bar (`Overview`, `Accounts & alerts`, `Island display`, `Background & language`).
+2. Under **Accounts & alerts**, sign in to ChatGPT / Codex via OAuth 2.0 (browser PKCE or device code), add a Custom JSON Source, or choose an API provider and enter a key (`0` uses the recommended refresh interval, or set `1–1440` minutes), then tap “Add & test.”
+3. In the “Alerts and manual balance” card on the same page, pick any saved account/key from the dropdown menu (or tap a saved row above) to adjust its warning threshold, drop step, abnormal-change alerts, plan reset notification, refresh interval, and optional manual balance.
+4. Under **Background & language**, configure the scheduler check interval, automatic hiding, automatic recovery, Quick Settings tile, and interface language.
+5. Under **Island display** → **Displayed accounts**, choose automatic rotation, a custom rotation group, or a pinned provider (including ChatGPT/Codex and Custom JSON), then configure content, position, width, and text style.
 6. While dragging the text viewport width slider, both the preview and a running island redraw in one-dp increments in real time.
 7. Tap the bottom-right button to start the island and grant overlay permission. Tap it again to stop.
 8. If the strip overlaps system icons, adjust the horizontal and vertical sliders. Tap the island to switch accounts and long-press it to return to settings.
-9. To try ChatGPT/Codex plan usage, open the warning-colored Experimental section from the drawer and acknowledge the risks. If the page times out, an HTTP proxy can be configured for this WebView; never copy or share cookies after a failure. Automatic updates and reset-cycle notifications are both off by default. A notification is sent only after the next manual or in-page automatic read confirms that the reset time advanced; this adds no background requests. After a successful read, return to “Island display” → “Displayed accounts” to arrange plan usage with API accounts and show the reset countdown.
 
 ## General device adaptation
 
@@ -132,10 +154,10 @@ The text strip uses public WindowInsets APIs to read status-bar height, display 
 
 ## Security notes
 
-- API keys are never written to source code, printed to logs, or included in Android backups.
-- Every key is encrypted with a non-exportable AES key held by Android Keystore.
-- OpenAI Admin keys are highly privileged. This MVP is suitable for personal sideloading; a public deployment should use a self-hosted read-only backend and short-lived tokens.
-- ChatGPT/Codex plan reading is an unofficial experimental feature that is off by default. A login session is as sensitive as a password; see [`EXPERIMENTAL_FEATURES.md`](EXPERIMENTAL_FEATURES.md) for complete risks and clearing behavior.
+- API keys, OpenAI OAuth tokens, and Custom JSON endpoint configurations (URL + optional auth header) are encrypted locally with a non-exportable Android Keystore AES-GCM key and excluded from Android backups.
+- OpenAI Admin keys are highly privileged. This app is suitable for personal use; a multi-user deployment should use a self-hosted read-only backend and short-lived tokens.
+- Custom JSON URLs enforce HTTPS for public hosts and restrict cleartext HTTP to loopback (`localhost` / `127.0.0.0/8` / `::1`), RFC1918 LAN subnets, `.local`, and Tailscale hosts (`*.ts.net` / `100.64.0.0/10`).
+- Note on unsupported third-party OAuth scraping: third-party CLIs/tools whose Terms forbid extracting OAuth tokens outside official runtimes (such as Google Antigravity) are intentionally not polled directly; bridge their official CLI output via a local Custom JSON endpoint instead.
 
 ## Known limitations
 
@@ -145,7 +167,7 @@ The text strip uses public WindowInsets APIs to read status-bar height, display 
 - WorkManager periodic tasks have a 15-minute minimum and may be delayed by power-saving policies.
 - Minute-level scheduling depends on the text-strip foreground service continuing to run. Actual network intervals are determined jointly by per-account settings and automatic backoff.
 - OpenAI Costs data can be delayed by billing processing, and Costs pagination is not yet implemented.
-- ChatGPT/Codex plan reading depends on a private interface and System WebView. Old WebView versions, authentication changes, or network conditions can cause failures, require another sign-in, or trigger rate limits. The in-app proxy affects only this app's WebView, not other providers or the whole device. Automatic updates are not a background job and run only while the experimental page is visible.
+- ChatGPT/Codex OAuth relies on OpenAI's simplified PKCE/device-code flow (`auth.openai.com`) and the `chatgpt.com/backend-api/wham/usage` endpoint, which may change or require re-authorization if the refresh token is revoked.
 - Brand icons identify API providers and do not imply endorsement. Trademark terms should be reviewed again before a broad public release.
 
 ## Official interfaces

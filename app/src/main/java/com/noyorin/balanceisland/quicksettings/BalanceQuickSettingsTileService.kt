@@ -3,18 +3,20 @@ package com.noyorin.balanceisland.quicksettings
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.net.toUri
+import com.noyorin.balanceisland.BalanceIslandApplication
 import com.noyorin.balanceisland.R
 import com.noyorin.balanceisland.localization.AppLanguagePreferences
 import com.noyorin.balanceisland.service.IslandOverlayService
-import com.noyorin.balanceisland.service.ServiceRuntimePreferences
 
 class BalanceQuickSettingsTileService : TileService() {
-    private val runtime by lazy { ServiceRuntimePreferences(this) }
+    private val runtime by lazy {
+        (application as BalanceIslandApplication).container.runtimePreferences
+    }
 
     override fun onTileAdded() {
         super.onTileAdded()
@@ -37,16 +39,19 @@ class BalanceQuickSettingsTileService : TileService() {
         if (!Settings.canDrawOverlays(this)) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
+                "package:$packageName".toUri()
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startActivityAndCollapse(
                     PendingIntent.getActivity(
-                        this, 0, intent,
+                        this,
+                        0,
+                        intent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     )
                 )
             } else {
+                @Suppress("DEPRECATION")
                 startActivityAndCollapse(intent)
             }
             return

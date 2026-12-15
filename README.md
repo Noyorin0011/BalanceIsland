@@ -10,15 +10,16 @@
 
 > GitHub Actions 会在推送 `main`、提交 PR、手动运行或推送 `v*` 标签时使用 JDK 17 与 Android SDK 35 构建 Debug APK；只有匹配当前版本号的正式 `v*` 标签才会使用仓库 Secrets 生成并发布签名 Release APK。后续测试步骤见 `CODEX_TASK_SPEC.md`。
 
-完整版本变化见 [`CHANGELOG.md`](CHANGELOG.md)；非官方套餐读取的风险与数据边界见 [`EXPERIMENTAL_FEATURES.md`](EXPERIMENTAL_FEATURES.md)。
+完整版本变化见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 已实现
 
-- Kotlin + Jetpack Compose 设置页，使用默认隐藏的侧边栏组织功能；支持左侧边缘手势和顶部标题点击打开。
+- 紧凑化的 Material 3 Jetpack Compose 设置页，底部 4 栏导航（概览、账户与提醒、浮岛显示、后台与语言）。
 - 右下角浮动按钮可直接启动或停止状态栏浮岛，并显示当前运行状态。
-- 可选的 ChatGPT/Codex 套餐用量实验区；应用内登录前必须确认会话泄露和非公开接口失效风险，可为该 WebView 单独启用 HTTP 代理，并可另行确认仅在实验页面打开时每 5 分钟自动更新。读取后的套餐窗口可加入浮岛轮播，显示“剩余百分比 / 距离重置时间”，并可在读取确认进入新重置周期时通知。
+- 原生 **ChatGPT / Codex** 套餐余量支持：通过官方 OpenAI OAuth 2.0（Chrome Custom Tabs + PKCE 本地回调 + Device Code 备用登录）读取 `https://chatgpt.com/backend-api/wham/usage`，Refresh Token 经 Android Keystore 加密存储并自动轮换；套餐窗口直接加入浮岛轮播，并支持新重置周期通知。
+- 通用只读 **自定义 JSON 源**：适合自建面板或电脑端官方 CLI 桥接（例如电脑端定时运行官方 `agy usage --json` 后暴露给局域网/Tailscale 查阅），自动识别套餐窗口、余额与预算三种结构；公网强制 HTTPS，局域网/本机回环/Tailscale 支持 HTTP。
 - `TYPE_APPLICATION_OVERLAY` 状态栏单行文字条，不依赖厂商专有卡片或私有 SystemUI 接口。
-- 仅显示已配置的 API 账户；支持 DeepSeek、OpenAI、OpenRouter、SiliconFlow、Kimi/Moonshot、Xiaomi MiMo、Anthropic、Google Gemini、xAI/Grok。
+- 共支持 11 家账户源：DeepSeek、OpenAI、ChatGPT / Codex（OAuth）、OpenRouter、SiliconFlow、Kimi/Moonshot、Xiaomi MiMo、Anthropic、Google Gemini、xAI/Grok 以及自定义 JSON。
 - 同一服务商可保存多个 Key，并分别缓存、刷新和轮播。
 - 展示格式可选：仅余额、`今日已用 / 余额`，或每 5 秒在两者间轮播。
 - 同服务商只有一个 Key 且未写备注时，自动隐藏方括号部分，节省状态栏宽度。
@@ -74,6 +75,28 @@ Google Gemini 同时支持 Google AI Studio 新版 `AQ.` Authorization Key 与�
 
 对于仅提供余额、不提供日账单接口的服务商，应用在本机保存当天最早余额、最后余额与识别到的充值增长，以余额下降估算今日消费。该数值从首次启用统计开始，跨零点恢复或长时间停机时仍属于近似值，因此界面明确标为“今日约用”。
 
+## 自定义 JSON 源（余额 / 套餐桥接）
+
+在“账户与提醒 → 自定义 JSON 源”填入只读 URL（可选填写 `Bearer` Token 或 `Header: Value` 请求头，与 URL 一并加密存放在本地 Keystore），自动识别两种常用格式：
+
+- **套餐 / 配额 JSON**（例如电脑端调用官方 `agy` CLI 后的精简输出）：
+
+```json
+{
+  "plan_type": "Pro",
+  "windows": [
+    {"label": "Gemini", "remaining_percent": 82, "reset_at": 1766000000, "window_seconds": 18000},
+    {"label": "Claude", "remaining_percent": 45, "reset_after_seconds": 14400}
+  ]
+}
+```
+
+- **余额 / 预算 JSON**：
+
+```json
+{"balance": 12.34, "currency": "USD", "today_used": 1.20, "note": "Bridge OK"}
+```
+
 ## 构建
 
 推荐环境：Android Studio、JDK 17、Android SDK 35。完整的首次配置、命令行构建、APK 输出位置、Release 签名和 GitHub Actions 说明见 [`BUILDING.md`](BUILDING.md)。
@@ -97,15 +120,14 @@ APK 默认输出：`app/build/outputs/apk/debug/app-debug.apk`。
 
 ## 使用
 
-1. 点击顶部标题或从左侧边缘滑动，打开侧边栏菜单。
-2. 在“账户与提醒”选择服务商，可选填写备注，再填入 Key；刷新间隔填 `0` 使用自动建议，或指定 `1–1440` 分钟，然后点击“添加并测试”。可重复添加多个账户。
-3. 在同一页面逐账户修改刷新间隔、警告线、下降提醒步长、异常变动阈值、冷却时间和可选手动余额。
+1. 通过底部导航栏切换“概览”“账户与提醒”“浮岛显示”“后台与语言”。
+2. 在“账户与提醒”中可通过 OpenAI OAuth（浏览器 PKCE 或设备码）连接 ChatGPT/Codex、添加自定义 JSON 源，或选择 API 服务商填入 Key（刷新间隔填 `0` 使用建议值，或设置 `1–1440` 分钟）后点击“添加并测试”。
+3. 在“额度警告与手动余额”卡片的下拉框（或点击上方已保存账户行）选择任意账户/Key，独立调整警告线、下降步长、异常波动提醒、套餐重置提醒、刷新间隔与手动余额。
 4. 在“后台与语言”设置调度检查间隔、自动隐藏、自动恢复、快速设置磁贴和界面语言。
-5. 在“浮岛显示”的“显示账户”中选择自动轮播、自定义滚动分组、固定服务商或“固定 ChatGPT/Codex 套餐余量”，并设置显示内容、位置、宽度与文字样式。自动轮播会同时纳入全部已配置 API 账户和已读取的套餐余量；自定义分组可把两者任意组合，也可只选套餐余量。
+5. 在“浮岛显示”的“显示账户”中选择自动轮播、自定义滚动分组或固定任一已配置服务商，并设置显示内容、位置、宽度与文字样式。
 6. 拖动文字滚动区域宽度滑块时，预览与已运行浮岛会逐 dp 实时重绘。
 7. 点击右下角按钮启动浮岛并授予悬浮窗权限；再次点击即可停止。
 8. 若位置与系统图标重叠，用水平/垂直滑块微调；点按浮岛切换账户，长按返回设置。
-9. 如需尝试 ChatGPT/Codex 套餐用量，在侧边栏警示色实验区阅读并确认风险；页面超时可选择为该 WebView 配置代理，失败时不要复制或分享 Cookie。自动更新和重置周期通知均默认关闭；通知只会在下一次手动读取或本页自动读取确认重置时间推进后发出，不会新增后台请求。读取成功后回到“浮岛显示”→“显示账户”编排套餐余量与 API 账户，并显示重置倒计时。
 
 ## 通用设备适配
 
@@ -132,10 +154,10 @@ APK 默认输出：`app/build/outputs/apk/debug/app-debug.apk`。
 
 ## 安全说明
 
-- API Key 不写入源码、不打印日志、不加入 Android 备份。
-- 每个 Key 都使用 Android Keystore 中的不可导出 AES 密钥加密。
-- OpenAI Admin Key 权限很高。本 MVP 适合个人侧载；公众发布前应改为自建只读后端和短期令牌。
-- ChatGPT/Codex 套餐读取是默认关闭的非官方实验功能；登录会话等同密码，完整风险和清除方式见 [`EXPERIMENTAL_FEATURES.md`](EXPERIMENTAL_FEATURES.md)。
+- API Key、OpenAI OAuth Token 与自定义 JSON 配置（含可选鉴权头）均使用 Android Keystore 中的不可导出 AES-GCM 密钥加密保存，不写入源码或日志，并排除在 Android 备份之外。
+- OpenAI Admin Key 权限很高；多人或公开场景请勿直接下发高权限 Key。
+- 自定义 JSON 公网仅允许 HTTPS；明文 HTTP 仅限本机回环（`localhost` / `127.0.0.0/8` / `::1`）、局域网私网段、`.local` 与 Tailscale 地址（`*.ts.net` / `100.64.0.0/10`）。
+- 对 Google Antigravity 等条款禁止在官方 runtime 外复用 OAuth Token 的工具，本应用不直接内置 OAuth 抓取，建议通过本机官方 `agy` 输出桥接至自定义 JSON 源安全只读查阅。
 
 ## 已知限制
 
@@ -145,7 +167,7 @@ APK 默认输出：`app/build/outputs/apk/debug/app-debug.apk`。
 - WorkManager 周期任务最短为 15 分钟，执行时间可能被省电策略推迟。
 - 分钟级调度依赖文字条前台服务持续运行；账户实际联网周期由独立设置和自动退避共同决定。
 - OpenAI Costs 数据可能存在账单处理延迟；当前还未处理 Costs 分页。
-- ChatGPT/Codex 套餐读取依赖非公开接口和 System WebView；旧版 WebView、登录策略或网络环境可能导致失败、重新登录或限流。应用内代理只影响本应用 WebView，不会代理其他 Provider 或整个设备；自动更新不是后台任务，只有实验页面可见时才运行。
+- ChatGPT/Codex OAuth 依赖 `auth.openai.com` 简化流程与 `chatgpt.com/backend-api/wham/usage` 接口；Refresh Token 失效或被吊销后需在应用内重新授权。
 - 品牌图标仅用于识别 API 服务商，不代表厂商背书；正式公开发布前应再次审阅商标条款。
 
 ## 官方接口

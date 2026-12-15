@@ -5,6 +5,7 @@
 # Gradle caches and generated output
 .gradle/
 .gradle-*/
+.kotlin/
 build/
 **/build/
 

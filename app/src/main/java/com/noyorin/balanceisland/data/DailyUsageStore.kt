@@ -1,6 +1,11 @@
 package com.noyorin.balanceisland.data
 
 import android.content.Context
+import androidx.core.content.edit
+import com.noyorin.balanceisland.core.clock.AppClock
+import com.noyorin.balanceisland.core.clock.SystemAppClock
+import com.noyorin.balanceisland.domain.policy.DailyUsageCalculator
+import com.noyorin.balanceisland.domain.policy.DailyUsageState
 import org.json.JSONObject
 import java.time.LocalDate
 
@@ -8,59 +13,80 @@ import java.time.LocalDate
  * Estimates daily spend for providers that expose balance but no usage-report API.
  * The day's earliest known balance is persisted across process death; observed top-ups are offset.
  */
-class DailyUsageStore(context: Context) {
+class DailyUsageStore(
+    context: Context,
+    private val clock: AppClock = SystemAppClock
+) {
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun record(credentialId: String, currentBalance: Double): Double {
-        val todayDate = LocalDate.now()
-        val today = todayDate.toString()
+    fun record(credentialId: String, currentBalance: Double): Double =
+        recordState(credentialId, currentBalance).usedToday
+
+    fun recordState(credentialId: String, currentBalance: Double): DailyUsageState {
+        val today = clock.currentLocalDate()
         val key = keyFor(credentialId)
         val previous = prefs.getString(key, null)?.let { raw ->
-            runCatching { JSONObject(raw) }.getOrNull()
+            runCatching { decodeState(JSONObject(raw)) }.getOrNull()
         }
-        val previousDate = previous?.optString("date")
-            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        val sameDay = previousDate == todayDate
-        val previousBalance = if (previous?.has("lastBalance") == true) {
-            previous.optDouble("lastBalance").takeIf(Double::isFinite)
-        } else null
-        val mayCarryAcrossMidnight = previousDate == todayDate.minusDays(1)
-        val migratedOpeningBalance = previousBalance?.plus(
-            previous?.optDouble("usedToday", 0.0)?.takeIf(Double::isFinite) ?: 0.0
+        val next = DailyUsageCalculator.advance(
+            previous = previous,
+            currentBalance = currentBalance,
+            today = today
         )
-        val openingBalance = when {
-            sameDay -> previous?.optDouble("openingBalance", Double.NaN)
-                ?.takeUnless(Double::isNaN)
-                ?: migratedOpeningBalance
-                ?: currentBalance
-            mayCarryAcrossMidnight -> previousBalance ?: currentBalance
-            else -> currentBalance
+        prefs.edit {
+            putString(
+                key,
+                JSONObject()
+                    .put("date", next.date.toString())
+                    .put("openingBalance", next.openingBalance)
+                    .put("lastBalance", next.lastBalance)
+                    .put("observedTopUps", next.observedTopUps)
+                    .put("usedToday", next.usedToday)
+                    .put("peakBalance", next.peakBalance)
+                    .toString()
+            )
         }
-        val topUpsBefore = if (sameDay) {
-            previous?.optDouble("observedTopUps", 0.0)?.takeIf(Double::isFinite) ?: 0.0
-        } else 0.0
-        val observedTopUp = if ((sameDay || mayCarryAcrossMidnight) && previousBalance != null) {
-            (currentBalance - previousBalance).coerceAtLeast(0.0)
-        } else 0.0
-        val observedTopUps = topUpsBefore + observedTopUp
-        val usedToday = (openingBalance + observedTopUps - currentBalance).coerceAtLeast(0.0)
+        return next
+    }
 
-        prefs.edit().putString(
-            key,
-            JSONObject()
-                .put("date", today)
-                .put("openingBalance", openingBalance)
-                .put("lastBalance", currentBalance)
-                .put("observedTopUps", observedTopUps)
-                .put("usedToday", usedToday)
-                .toString()
-        ).apply()
-        return usedToday
+    fun peekPeakBalance(credentialId: String): Double? {
+        val raw = prefs.getString(keyFor(credentialId), null) ?: return null
+        return runCatching { decodeState(JSONObject(raw))?.peakBalance }.getOrNull()
     }
 
     fun remove(credentialId: String) {
-        prefs.edit().remove(keyFor(credentialId)).apply()
+        prefs.edit { remove(keyFor(credentialId)) }
+    }
+
+    private fun decodeState(json: JSONObject): DailyUsageState? {
+        val date = json.optString("date")
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            ?: return null
+        val lastBalance = if (json.has("lastBalance") && !json.isNull("lastBalance")) {
+            json.optDouble("lastBalance").takeIf(Double::isFinite)
+        } else {
+            null
+        } ?: return null
+        val usedToday = json.optDouble("usedToday", 0.0).takeIf(Double::isFinite) ?: 0.0
+        val openingBalance = json.optDouble("openingBalance", Double.NaN)
+            .takeUnless(Double::isNaN)
+            ?: (lastBalance + usedToday)
+        val observedTopUps = json.optDouble("observedTopUps", 0.0).takeIf(Double::isFinite) ?: 0.0
+        val peakBalance = if (json.has("peakBalance") && !json.isNull("peakBalance")) {
+            json.optDouble("peakBalance").takeIf(Double::isFinite)?.coerceAtLeast(0.0)
+        } else {
+            null
+        } ?: maxOf(openingBalance + observedTopUps, lastBalance).coerceAtLeast(0.0)
+        return DailyUsageState(
+            date = date,
+            openingBalance = openingBalance,
+            lastBalance = lastBalance,
+            observedTopUps = observedTopUps,
+            usedToday = usedToday,
+            peakBalance = peakBalance
+        )
     }
 
     private fun keyFor(credentialId: String) = "daily_$credentialId"

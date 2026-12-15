@@ -12,16 +12,25 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.noyorin.balanceisland.R
+import com.noyorin.balanceisland.core.clock.AppClock
+import com.noyorin.balanceisland.core.clock.SystemAppClock
+import com.noyorin.balanceisland.domain.overlay.DisplayTextFormatter
+import com.noyorin.balanceisland.domain.policy.AlertReason
+import com.noyorin.balanceisland.domain.policy.AlertReasonKind
+import com.noyorin.balanceisland.domain.policy.AnomalyChange
+import com.noyorin.balanceisland.domain.policy.BalanceAlertPolicy
 import com.noyorin.balanceisland.localization.AppLanguagePreferences
 import com.noyorin.balanceisland.ui.MainActivity
-import com.noyorin.balanceisland.display.BalanceTextFormatter
-import java.util.Locale
 import kotlin.math.abs
 
 /** Emits threshold-crossing and fixed-drop balance notifications without exposing API keys. */
-class BalanceAlertNotifier(private val context: Context) {
-    private val settingsStore = AccountSettingsStore(context)
-    private val strings get() = AppLanguagePreferences.wrap(context)
+class BalanceAlertNotifier(
+    context: Context,
+    private val settingsStore: AccountSettingsStore,
+    private val clock: AppClock = SystemAppClock
+) {
+    private val appContext = context.applicationContext
+    private val strings get() = AppLanguagePreferences.wrap(appContext)
 
     fun evaluate(snapshot: BalanceSnapshot) {
         val amount = snapshot.balanceAmount ?: return
@@ -29,86 +38,33 @@ class BalanceAlertNotifier(private val context: Context) {
         val settings = settingsStore.get(snapshot.credentialId)
         if (!settings.alertEnabled) return
 
-        val level = when {
-            amount <= settings.warningLine -> LEVEL_CRITICAL
-            amount <= settings.warningLine * NEAR_LINE_MULTIPLIER -> LEVEL_NEAR
-            else -> LEVEL_NORMAL
-        }
-        val previous = settingsStore.getAlertState(snapshot.credentialId)
-        val reasons = mutableListOf<String>()
-        if (level > (previous?.lastLevel ?: LEVEL_NORMAL)) {
-            reasons += if (level == LEVEL_CRITICAL) {
-                text(R.string.alert_below_line, money(settings.warningLine))
-            } else {
-                text(R.string.alert_near_line)
-            }
-        }
-
-        val reference = previous?.lastNotifiedAmount
-        if (reference != null && amount <= reference - settings.dropStep) {
-            reasons += text(R.string.alert_dropped, money(reference - amount))
-        }
-
-        val now = System.currentTimeMillis()
-        val anomaly = anomalyChange(settings, previous, amount, now)
-        val shouldResetReference = reference == null || amount > reference
-        val shouldNotify = reasons.isNotEmpty()
-        settingsStore.saveAlertState(
-            snapshot.credentialId,
-            BalanceAlertState(
-                lastNotifiedAmount = if (shouldNotify || shouldResetReference) amount else reference,
-                lastLevel = level,
-                lastSeenAmount = amount,
-                lastAnomalyAtEpochMillis = if (anomaly != null) {
-                    now
-                } else {
-                    previous?.lastAnomalyAtEpochMillis
-                }
-            )
+        val evaluation = BalanceAlertPolicy.evaluate(
+            amount = amount,
+            settings = settings,
+            previous = settingsStore.getAlertState(snapshot.credentialId),
+            nowMillis = clock.nowEpochMillis()
         )
-        if (shouldNotify) {
-            notify(snapshot, reasons.joinToString(text(R.string.list_separator)), settings.dropStep)
+        settingsStore.saveAlertState(snapshot.credentialId, evaluation.nextState)
+
+        if (evaluation.reasons.isNotEmpty() && canNotify()) {
+            val summary = evaluation.reasons.joinToString(text(R.string.list_separator)) { reason ->
+                formatReason(reason)
+            }
+            notifyThreshold(snapshot, summary, settings.dropStep)
         }
-        if (anomaly != null) notifyAnomaly(snapshot, anomaly.first, anomaly.second)
+        evaluation.anomaly?.let { notifyAnomaly(snapshot, it) }
     }
 
-    private fun anomalyChange(
-        settings: AccountBalanceSettings,
-        previous: BalanceAlertState?,
-        amount: Double,
-        now: Long
-    ): Pair<Double, Double>? {
-        if (!settings.anomalyEnabled) return null
-        val lastSeen = previous?.lastSeenAmount ?: return null
-        val delta = amount - lastSeen
-        if (delta == 0.0) return null
-        val overAbsolute = abs(delta) >= settings.anomalyThreshold
-        val overPercent = if (lastSeen > 0.0) {
-            abs(delta) >= lastSeen * settings.anomalyPercentThreshold / 100.0
-        } else {
-            overAbsolute
-        }
-        val exceedsThreshold = when (settings.anomalyMode) {
-            AnomalyMode.ABSOLUTE -> overAbsolute
-            AnomalyMode.PERCENT -> overPercent
-            AnomalyMode.BOTH -> overAbsolute || overPercent
-        }
-        if (!exceedsThreshold) return null
-        val cooldownMs = settings.anomalyCooldownMinutes * 60_000L
-        val inCooldown = previous.lastAnomalyAtEpochMillis?.let {
-            val elapsed = now - it
-            elapsed in 0 until cooldownMs
-        } ?: false
-        return if (inCooldown) null else lastSeen to delta
+    private fun formatReason(reason: AlertReason): String = when (reason.kind) {
+        AlertReasonKind.BELOW_WARNING_LINE ->
+            text(R.string.alert_below_line, DisplayTextFormatter.money(reason.value ?: 0.0))
+        AlertReasonKind.NEAR_WARNING_LINE -> text(R.string.alert_near_line)
+        AlertReasonKind.DROPPED_BY_STEP ->
+            text(R.string.alert_dropped, DisplayTextFormatter.money(reason.value ?: 0.0))
     }
 
-    private fun notify(snapshot: BalanceSnapshot, reason: String, dropStep: Double) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return
-        val notifications = NotificationManagerCompat.from(context)
-        if (!notifications.areNotificationsEnabled()) return
+    private fun notifyThreshold(snapshot: BalanceSnapshot, reason: String, dropStep: Double) {
+        if (!canNotify()) return
         createChannel()
 
         val title = text(
@@ -116,54 +72,20 @@ class BalanceAlertNotifier(private val context: Context) {
             snapshot.provider.displayName,
             snapshot.accountDisplayLabel
         )
-        val content = text(R.string.alert_content, snapshot.primaryText, reason)
+        val primaryText = DisplayTextFormatter.primary(appContext, snapshot, clock.nowEpochMillis())
+        val content = text(R.string.alert_content, primaryText, reason)
         val pendingIntent = PendingIntent.getActivity(
-            context,
+            appContext,
             snapshot.credentialId.hashCode(),
-            Intent(context, MainActivity::class.java),
+            Intent(appContext, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val bucket = ((snapshot.balanceAmount ?: 0.0) / dropStep).toInt()
         val notificationId = abs(snapshot.credentialId.hashCode() * 31 + bucket)
-        notifications.notify(
-            notificationId,
-            NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher)
-                .setContentTitle(title)
-                .setContentText(content)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(content))
-                .setContentIntent(pendingIntent)
-                .setAutoCancel(true)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .build()
-        )
-    }
-
-    private fun notifyAnomaly(snapshot: BalanceSnapshot, lastSeen: Double, delta: Double) {
-        if (!canNotify()) return
-        createChannel()
-        val title = text(
-            R.string.anomaly_title,
-            snapshot.provider.displayName,
-            snapshot.accountDisplayLabel
-        )
-        val content = text(
-            R.string.anomaly_content,
-            BalanceTextFormatter.amount(snapshot.currencyCode, lastSeen),
-            signedAmount(snapshot.currencyCode, delta),
-            BalanceTextFormatter.amount(snapshot.currencyCode, snapshot.balanceAmount ?: return)
-        )
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            snapshot.credentialId.hashCode(),
-            Intent(context, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notificationId = (snapshot.credentialId.hashCode() * 31 + ANOMALY_SALT) and Int.MAX_VALUE
         try {
-            NotificationManagerCompat.from(context).notify(
+            NotificationManagerCompat.from(appContext).notify(
                 notificationId,
-                NotificationCompat.Builder(context, CHANNEL_ID)
+                NotificationCompat.Builder(appContext, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_launcher)
                     .setContentTitle(title)
                     .setContentText(content)
@@ -174,21 +96,62 @@ class BalanceAlertNotifier(private val context: Context) {
                     .build()
             )
         } catch (_: SecurityException) {
-            // The notification permission may be revoked between the check and this call.
+            // Permission may be revoked between check and notify().
+        }
+    }
+
+    private fun notifyAnomaly(snapshot: BalanceSnapshot, change: AnomalyChange) {
+        if (!canNotify()) return
+        val currentAmount = snapshot.balanceAmount ?: return
+        createChannel()
+        val title = text(
+            R.string.anomaly_title,
+            snapshot.provider.displayName,
+            snapshot.accountDisplayLabel
+        )
+        val content = text(
+            R.string.anomaly_content,
+            DisplayTextFormatter.currencyAmount(snapshot.currencyCode, change.previousAmount),
+            signedAmount(snapshot.currencyCode, change.delta),
+            DisplayTextFormatter.currencyAmount(snapshot.currencyCode, currentAmount)
+        )
+        val pendingIntent = PendingIntent.getActivity(
+            appContext,
+            snapshot.credentialId.hashCode(),
+            Intent(appContext, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notificationId = (snapshot.credentialId.hashCode() * 31 + ANOMALY_SALT) and Int.MAX_VALUE
+        try {
+            NotificationManagerCompat.from(appContext).notify(
+                notificationId,
+                NotificationCompat.Builder(appContext, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_launcher)
+                    .setContentTitle(title)
+                    .setContentText(content)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+                    .setContentIntent(pendingIntent)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .build()
+            )
+        } catch (_: SecurityException) {
+            // Permission may be revoked between check and notify().
         }
     }
 
     private fun canNotify(): Boolean {
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) return false
-        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        return manager.areNotificationsEnabled()
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
                 text(R.string.alert_channel_name),
@@ -199,18 +162,14 @@ class BalanceAlertNotifier(private val context: Context) {
         )
     }
 
-    private fun money(value: Double): String = String.format(Locale.US, "%.2f", value)
     private fun signedAmount(currencyCode: String, value: Double): String =
         (if (value >= 0.0) "+" else "-") +
-            BalanceTextFormatter.amount(currencyCode, abs(value))
+            DisplayTextFormatter.currencyAmount(currencyCode, abs(value))
+
     private fun text(id: Int, vararg args: Any): String = strings.getString(id, *args)
 
     companion object {
         private const val CHANNEL_ID = "balance_threshold_alerts"
-        private const val NEAR_LINE_MULTIPLIER = 1.5
-        private const val LEVEL_NORMAL = 0
-        private const val LEVEL_NEAR = 1
-        private const val LEVEL_CRITICAL = 2
         private const val ANOMALY_SALT = 0x41A7
     }
 }

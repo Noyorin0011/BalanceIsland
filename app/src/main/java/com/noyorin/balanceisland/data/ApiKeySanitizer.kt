@@ -9,7 +9,7 @@ object ApiKeySanitizer {
 
     fun clean(raw: String): String {
         val trimmed = raw.trim().trim('"', '\'', '`')
-        val withoutBearer = trimmed.replaceFirst(bearerPrefix, "").trim()
+        val withoutBearer = trimmed.replaceFirst(bearerPrefix, "").trim().trim('"', '\'', '`')
         return knownKey.find(withoutBearer)?.value ?: withoutBearer
     }
 }

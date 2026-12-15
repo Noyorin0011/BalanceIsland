@@ -3,48 +3,74 @@ package com.noyorin.balanceisland.service
 import android.content.ComponentName
 import android.content.Context
 import android.service.quicksettings.TileService
+import androidx.core.content.edit
 import com.noyorin.balanceisland.quicksettings.BalanceQuickSettingsTileService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class ServiceRuntimeState(
+    val autoRestartEnabled: Boolean = false,
+    val desiredRunning: Boolean = false,
+    val serviceRunning: Boolean = false
+) {
+    val isOverlayActive: Boolean
+        get() = serviceRunning || desiredRunning
+}
 
 /** Persists user intent separately from the service process' current state. */
 class ServiceRuntimePreferences(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val _runtimeFlow by lazy { MutableStateFlow(readState()) }
+    val runtimeFlow: StateFlow<ServiceRuntimeState> get() = _runtimeFlow.asStateFlow()
 
     fun autoRestartEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_RESTART, false)
 
+    // Synchronous commit=true is intentional so process death cannot lose restart intent.
     fun setAutoRestartEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AUTO_RESTART, enabled).commit()
-        notifyTile()
+        prefs.edit(commit = true) { putBoolean(KEY_AUTO_RESTART, enabled) }
+        emitAndNotifyTile()
     }
 
     fun desiredRunning(): Boolean = prefs.getBoolean(KEY_DESIRED_RUNNING, false)
 
+    // Synchronous commit=true is intentional so process death cannot lose user run intent.
     fun setDesiredRunning(running: Boolean) {
-        prefs.edit().putBoolean(KEY_DESIRED_RUNNING, running).commit()
-        notifyTile()
+        prefs.edit(commit = true) { putBoolean(KEY_DESIRED_RUNNING, running) }
+        emitAndNotifyTile()
     }
 
     fun serviceRunning(): Boolean = prefs.getBoolean(KEY_SERVICE_RUNNING, false)
 
     fun setServiceRunning(running: Boolean) {
-        prefs.edit().putBoolean(KEY_SERVICE_RUNNING, running).apply()
-        notifyTile()
+        prefs.edit { putBoolean(KEY_SERVICE_RUNNING, running) }
+        emitAndNotifyTile()
     }
 
     /** Clears both persisted flags when the user explicitly stops the overlay. */
     fun clearRunningState() {
-        prefs.edit()
-            .putBoolean(KEY_DESIRED_RUNNING, false)
-            .putBoolean(KEY_SERVICE_RUNNING, false)
-            .commit()
-        notifyTile()
+        prefs.edit(commit = true) {
+            putBoolean(KEY_DESIRED_RUNNING, false)
+            putBoolean(KEY_SERVICE_RUNNING, false)
+        }
+        emitAndNotifyTile()
     }
 
-    private fun notifyTile() {
-        TileService.requestListeningState(
-            appContext,
-            ComponentName(appContext, BalanceQuickSettingsTileService::class.java)
-        )
+    private fun readState(): ServiceRuntimeState = ServiceRuntimeState(
+        autoRestartEnabled = autoRestartEnabled(),
+        desiredRunning = desiredRunning(),
+        serviceRunning = serviceRunning()
+    )
+
+    private fun emitAndNotifyTile() {
+        _runtimeFlow.value = readState()
+        runCatching {
+            TileService.requestListeningState(
+                appContext,
+                ComponentName(appContext, BalanceQuickSettingsTileService::class.java)
+            )
+        }
     }
 
     companion object {

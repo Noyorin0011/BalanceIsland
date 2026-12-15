@@ -4,7 +4,7 @@
 # can regenerate the standard wrapper files after the first successful sync.
 set -eu
 
-GRADLE_VERSION=8.11.1
+GRADLE_VERSION=9.5.0
 PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DIST_DIR="$PROJECT_DIR/.gradle-dist/gradle-$GRADLE_VERSION"
 ARCHIVE="$PROJECT_DIR/.gradle-dist/gradle-$GRADLE_VERSION-bin.zip"

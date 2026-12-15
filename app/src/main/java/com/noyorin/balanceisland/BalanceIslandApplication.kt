@@ -7,12 +7,14 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import com.noyorin.balanceisland.worker.BalanceRefreshWorker
+import com.noyorin.balanceisland.di.AppContainer
 import com.noyorin.balanceisland.localization.AppLanguagePreferences
-import com.noyorin.balanceisland.service.ServiceRuntimePreferences
+import com.noyorin.balanceisland.worker.BalanceRefreshWorker
 import java.util.concurrent.TimeUnit
 
 class BalanceIslandApplication : Application() {
+    val container: AppContainer by lazy { AppContainer(this) }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(AppLanguagePreferences.wrap(base))
     }
@@ -21,7 +23,7 @@ class BalanceIslandApplication : Application() {
         super.onCreate()
         // A process killed by Android cannot run Service.onDestroy(), so discard any
         // service flag left by the previous process before components start again.
-        ServiceRuntimePreferences(this).setServiceRunning(false)
+        container.runtimePreferences.setServiceRunning(false)
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()

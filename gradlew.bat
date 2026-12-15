@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set GRADLE_VERSION=8.11.1
+set GRADLE_VERSION=9.5.0
 set PROJECT_DIR=%~dp0
 set DIST_ROOT=%PROJECT_DIR%.gradle-dist
 set DIST_DIR=%DIST_ROOT%\gradle-%GRADLE_VERSION%

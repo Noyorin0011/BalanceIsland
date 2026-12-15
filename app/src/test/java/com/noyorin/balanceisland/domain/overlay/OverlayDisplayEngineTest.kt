@@ -1,0 +1,158 @@
+package com.noyorin.balanceisland.domain.overlay
+
+import com.noyorin.balanceisland.data.BalanceSnapshot
+import com.noyorin.balanceisland.data.CredentialSummary
+import com.noyorin.balanceisland.data.Provider
+import com.noyorin.balanceisland.data.QuotaWindow
+import com.noyorin.balanceisland.data.SnapshotDetail
+import com.noyorin.balanceisland.data.SnapshotStatus
+import com.noyorin.balanceisland.display.BalanceContentMode
+import com.noyorin.balanceisland.display.OverlayDisplayConfig
+import com.noyorin.balanceisland.display.ProviderDisplayMode
+import com.noyorin.balanceisland.display.StatusBarContrast
+import com.noyorin.balanceisland.display.StatusBarTextColor
+import com.noyorin.balanceisland.display.StatusBarVisualStyle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OverlayDisplayEngineTest {
+    private val dsMain = BalanceSnapshot(
+        provider = Provider.DEEPSEEK,
+        credentialId = "ds1",
+        accountLabel = "",
+        keySuffix = "1111",
+        detail = SnapshotDetail.Balance(),
+        balanceAmount = 25.0,
+        currencyCode = "CNY",
+        isManualBalance = false,
+        status = SnapshotStatus.OK,
+        updatedAtEpochMillis = 100L,
+        todayUsedAmount = 2.5,
+        todayUsageIsEstimated = true
+    )
+    private val dsAlt = dsMain.copy(credentialId = "ds2", keySuffix = "2222", status = SnapshotStatus.WARNING)
+    private val codex = BalanceSnapshot(
+        provider = Provider.CHATGPT_CODEX,
+        credentialId = "codex1",
+        accountLabel = "Work",
+        keySuffix = "9999",
+        detail = SnapshotDetail.PlanQuota(
+            planType = "plus",
+            primary = QuotaWindow(80, 2000L, 18000L),
+            secondary = null
+        ),
+        balanceAmount = null,
+        currencyCode = "",
+        isManualBalance = false,
+        status = SnapshotStatus.CRITICAL,
+        updatedAtEpochMillis = 100L
+    )
+
+    @Test
+    fun handlesEmptySnapshotsAndCustomWidths() {
+        val config = OverlayDisplayConfig(contentWidthDp = 72)
+        val model = OverlayDisplayEngine.buildRenderModel(
+            snapshots = emptyList(),
+            config = config,
+            rotation = OverlayRotationState(visibleIndex = 3),
+            isNightMode = false
+        )
+        assertEquals(0, model.entryCount)
+        assertNull(model.selectedSnapshot)
+        assertEquals(72, model.contentWidthDp)
+    }
+
+    @Test
+    fun showsQualifiersForMultiKeyOrLabeledAccountsAndFiltersModes() {
+        val all = listOf(dsMain, dsAlt, codex)
+        val multiDs = OverlayDisplayEngine.buildRenderModel(
+            snapshots = all,
+            config = OverlayDisplayConfig(mode = ProviderDisplayMode.AUTO_CONFIGURED),
+            rotation = OverlayRotationState(visibleIndex = 0),
+            isNightMode = false
+        )
+        assertEquals("［1111］", multiDs.accountQualifier)
+        assertEquals("1111", dsMain.accountDisplayLabel)
+        assertFalse(dsMain.accountDisplayLabel.contains("•"))
+        assertFalse(dsMain.accountDisplayLabel.contains("*"))
+        assertEquals(3, multiDs.entryCount)
+
+        val pinnedCodex = OverlayDisplayEngine.selectVisible(
+            all,
+            OverlayDisplayConfig(mode = ProviderDisplayMode.PIN_CHATGPT_CODEX)
+        )
+        assertEquals(listOf(codex), pinnedCodex)
+
+        val customGroup = OverlayDisplayEngine.selectVisible(
+            all,
+            OverlayDisplayConfig(
+                mode = ProviderDisplayMode.CUSTOM_GROUP,
+                providerGroup = setOf(Provider.CHATGPT_CODEX)
+            )
+        )
+        assertEquals(listOf(codex), customGroup)
+    }
+
+    @Test
+    fun autoRotateFlipsTodayDetailOnlyWhenAvailableAndSkipsForPlanQuota() {
+        val list = listOf(dsMain, codex)
+        var rot = OverlayRotationState(0, false)
+
+        // dsMain has todayUsedAmount -> first tick flips showTodayDetail to true on index 0
+        rot = rot.advanceTick(list, BalanceContentMode.AUTO_ROTATE)
+        assertEquals(OverlayRotationState(visibleIndex = 0, showTodayDetail = true), rot)
+
+        // second tick advances to index 1 (codex) with showTodayDetail = false
+        rot = rot.advanceTick(list, BalanceContentMode.AUTO_ROTATE)
+        assertEquals(OverlayRotationState(visibleIndex = 1, showTodayDetail = false), rot)
+
+        // codex has no todayUsedAmount -> next tick immediately moves back to index 0!
+        rot = rot.advanceTick(list, BalanceContentMode.AUTO_ROTATE)
+        assertEquals(OverlayRotationState(visibleIndex = 0, showTodayDetail = false), rot)
+    }
+
+    @Test
+    fun appliesAdaptiveContrastAndStatusColorOverrides() {
+        val adaptiveNight = OverlayDisplayEngine.buildRenderModel(
+            snapshots = listOf(dsMain),
+            config = OverlayDisplayConfig(
+                visualStyle = StatusBarVisualStyle.ADAPTIVE_TEXT,
+                textColor = StatusBarTextColor.CORAL,
+                contentWidthDp = 320
+            ),
+            rotation = OverlayRotationState(0, false),
+            isNightMode = true
+        )
+        assertEquals(StatusBarContrast.textColorForNightMode(true), adaptiveNight.displayTextColorArgb)
+        assertFalse(adaptiveNight.hasBackgroundPill)
+        assertEquals(320, adaptiveNight.contentWidthDp)
+
+        val criticalModel = OverlayDisplayEngine.buildRenderModel(
+            snapshots = listOf(codex),
+            config = OverlayDisplayConfig(visualStyle = StatusBarVisualStyle.ADAPTIVE_PILL),
+            rotation = OverlayRotationState(0, false),
+            isNightMode = false
+        )
+        assertEquals(OverlayDisplayEngine.CRITICAL_COLOR_ARGB, criticalModel.displayTextColorArgb)
+        assertTrue(criticalModel.hasBackgroundPill)
+    }
+
+    @Test
+    fun credentialSummaryDisplayLabelShowsLastFourWithoutMaskingDots() {
+        val unlabeled = CredentialSummary(
+            id = "c1",
+            provider = Provider.DEEPSEEK,
+            label = "",
+            keySuffix = "7f89"
+        )
+        assertEquals("7f89", unlabeled.displayLabel)
+        assertFalse(unlabeled.displayLabel.contains("•"))
+        assertFalse(unlabeled.displayLabel.contains("*"))
+
+        val labeled = unlabeled.copy(label = "Prod")
+        assertEquals("Prod", labeled.displayLabel)
+    }
+}

@@ -2,13 +2,21 @@
 
 Balance Island 的版本变化统一记录在本文件中，新版本排列在前。
 
-## 未发布
+## 1.0.0
 
-### 后台恢复与会话持久化
+### 架构重构与原生 OpenAI OAuth
 
-- 修复开启自动重启后可能只恢复前台服务通知、未重新挂载浮岛的问题；重启闹钟、系统无 Intent 重建和显式恢复现在都会按持久化运行意图校验并幂等恢复浮岛。
-- 自动重启开关与用户期望运行状态改为同步写入本机持久存储，降低进程被立即回收时丢失运行意图的概率。
-- 离开实验性 ChatGPT/Codex 登录页时显式刷新 WebView Cookie 存储，登录态继续保存在 Balance Island 的应用私有目录中。
+- 将工程按 `core`、`di`、`domain`、`providers`、`data`、`service`、`ui` 分层重构，保持与 v0.9.2 相同的应用 ID、Keystore 别名与存储键实现无损覆盖升级。
+- 彻底移除旧版 WebView 实验区、`ExperimentalPlanActivity` 及 `androidx.webkit` 依赖。
+- 将 ChatGPT / Codex 提升为一等公民，通过原生 OpenAI OAuth 2.0（Custom Tabs PKCE 环回回调 + Device Code 备用登录）接入 `chatgpt.com/backend-api/wham/usage`，Refresh Token 由 `SecureKeyStore` 加密持久化并自动轮换。
+
+### 自定义 JSON 源与体验优化
+
+- 新增“自定义 JSON 源”，自动识别余额、预算与多窗口套餐配额（支持自定义窗口名称，可配合电脑端官方 CLI 桥接使用）；公网强制 HTTPS，本机/局域网/Tailscale 允许 HTTP，完整配置加密保存。
+- 界面切换为底部 4 栏 Material 3 导航与紧凑控件排布；“额度警告与手动余额”改为下拉选择账户/Key 编辑，并支持从“已保存账户”点击联动。
+- 修复 `SecureKeyStore` 解密失败静默清空索引、Android 9/10 刘海屏裁剪模式兼容、`backup_rules.xml` 数据备份规则、悬浮窗 View 复用及展示文案与缓存解耦。
+- 包含 PR #8 的后台自动重启持久化与幂等浮岛恢复修复。
+- 五套语言资源同步至 249 个 string key；单元测试、Kotlin 零警告编译、Android Lint 与 Release 签名真机覆盖升级验证通过。
 
 ## 0.9.2
 
