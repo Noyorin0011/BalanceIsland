@@ -23,6 +23,7 @@ import com.noyorin.balanceisland.R
 import com.noyorin.balanceisland.display.AppDesignStyle
 import com.noyorin.balanceisland.display.AppThemeColorPreset
 import com.noyorin.balanceisland.display.AppThemeMode
+import com.noyorin.balanceisland.display.ScreenOffRefreshMode
 import com.noyorin.balanceisland.localization.AppLanguage
 import com.noyorin.balanceisland.ui.MainUiState
 import com.noyorin.balanceisland.ui.components.AppearanceSettingsContent
@@ -48,6 +49,8 @@ fun SystemScreen(
     onSetBackgroundDimAlpha: (Float) -> Unit,
     onSetFrostIntensity: (Float) -> Unit,
     onSaveRefreshAndAutoHide: (Int, Boolean, Int) -> Unit,
+    onSetScreenOffRefreshMode: (ScreenOffRefreshMode) -> Unit,
+    onSetWifiOnlyAutoRefresh: (Boolean) -> Unit,
     onSetAutoRestart: (Boolean) -> Unit,
     onRequestQuickSettingsTile: () -> Unit,
     onChangeLanguage: (AppLanguage) -> Unit
@@ -116,6 +119,22 @@ fun SystemScreen(
         ) {
             Text(stringResource(R.string.save_short))
         }
+        HorizontalDivider(color = aeroDividerColor())
+        SettingDropdownRow(
+            label = stringResource(R.string.screen_off_refresh_title),
+            options = ScreenOffRefreshMode.entries,
+            selected = config.screenOffRefreshMode,
+            optionLabel = { it.localizedLabel() },
+            helpBody = stringResource(R.string.screen_off_refresh_help),
+            onSelect = onSetScreenOffRefreshMode
+        )
+        HorizontalDivider(color = aeroDividerColor())
+        SettingSwitchRow(
+            label = stringResource(R.string.wifi_only_refresh_title),
+            checked = config.wifiOnlyAutoRefresh,
+            onCheckedChange = onSetWifiOnlyAutoRefresh,
+            helpBody = stringResource(R.string.wifi_only_refresh_help)
+        )
         HorizontalDivider(color = aeroDividerColor())
         SettingSwitchRow(
             label = stringResource(R.string.auto_restart),

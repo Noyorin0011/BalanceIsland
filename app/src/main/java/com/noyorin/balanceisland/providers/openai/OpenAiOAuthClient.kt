@@ -251,7 +251,10 @@ class OpenAiOAuthClient(
                 planType = idClaims.planType
                     ?: accessClaims.planType
                     ?: previous?.planType,
-                expiresAtEpochMillis = expiresAt
+                expiresAtEpochMillis = expiresAt,
+                displayName = idClaims.displayName
+                    ?: accessClaims.displayName
+                    ?: previous?.displayName
             )
         }
     }

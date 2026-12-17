@@ -664,6 +664,15 @@ private fun BalanceUsageProgressSection(
     }
 }
 
+private class WavePathCache {
+    val path = Path()
+    var waveStart = Float.NaN
+    var waveEnd = Float.NaN
+    var centerY = Float.NaN
+    var amplitudePx = Float.NaN
+    var wavelengthPx = Float.NaN
+}
+
 @Composable
 private fun BalanceWavyProgressBar(
     remainingFraction: Float,
@@ -677,7 +686,7 @@ private fun BalanceWavyProgressBar(
         animationSpec = spring(dampingRatio = 0.9f, stiffness = 360f),
         label = "balance_wavy_fraction"
     )
-    val wavePath = remember { Path() }
+    val waveCache = remember { WavePathCache() }
     Canvas(
         modifier = modifier
             .fillMaxWidth()
@@ -704,18 +713,30 @@ private fun BalanceWavyProgressBar(
         fun drawSineWave(waveStart: Float, waveEnd: Float) {
             val len = waveEnd - waveStart
             if (len <= 1f) return
-            val steps = maxOf(12, ceil((len / 2f).toDouble()).toInt())
-            wavePath.reset()
-            wavePath.moveTo(waveStart, centerY)
-            for (i in 1..steps) {
-                val t = i.toFloat() / steps
-                val x = waveStart + len * t
-                val y = centerY + amplitudePx *
-                    sin(2.0 * PI * (x - waveStart) / wavelengthPx).toFloat()
-                wavePath.lineTo(x, y)
+            if (waveCache.waveStart != waveStart ||
+                waveCache.waveEnd != waveEnd ||
+                waveCache.centerY != centerY ||
+                waveCache.amplitudePx != amplitudePx ||
+                waveCache.wavelengthPx != wavelengthPx
+            ) {
+                val steps = maxOf(12, ceil((len / 2f).toDouble()).toInt())
+                waveCache.path.reset()
+                waveCache.path.moveTo(waveStart, centerY)
+                for (i in 1..steps) {
+                    val t = i.toFloat() / steps
+                    val x = waveStart + len * t
+                    val y = centerY + amplitudePx *
+                        sin(2.0 * PI * (x - waveStart) / wavelengthPx).toFloat()
+                    waveCache.path.lineTo(x, y)
+                }
+                waveCache.waveStart = waveStart
+                waveCache.waveEnd = waveEnd
+                waveCache.centerY = centerY
+                waveCache.amplitudePx = amplitudePx
+                waveCache.wavelengthPx = wavelengthPx
             }
             drawPath(
-                path = wavePath,
+                path = waveCache.path,
                 color = activeColor,
                 style = Stroke(
                     width = strokePx,

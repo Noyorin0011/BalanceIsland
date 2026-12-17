@@ -42,19 +42,37 @@ class BalanceRepository(
         targetCredentialId: String? = null
     ): List<BalanceSnapshot> = withContext(Dispatchers.IO) {
         refreshMutex.withLock {
-            val semaphore = Semaphore(MAX_CONCURRENT_REQUESTS)
-            val outcomes = coroutineScope {
-                keyStore.credentials().map { credential ->
-                    async {
-                        if (targetCredentialId != null && credential.id != targetCredentialId) {
-                            ProviderFetchOutcome(snapshotStore.get(credential))
-                        } else {
-                            semaphore.withPermit {
-                                refreshOne(credential, force)
+            val summaries = keyStore.credentialsFlow.value.filterNot { it.needsReauth }
+            val needsAnyNetworkAttempt = summaries.any { summary ->
+                (targetCredentialId == null || summary.id == targetCredentialId) &&
+                    refreshSchedule.shouldAttempt(summary.id, force)
+            }
+            val outcomes = if (!needsAnyNetworkAttempt) {
+                summaries.map { summary ->
+                    val isTarget = targetCredentialId == null || summary.id == targetCredentialId
+                    if (isTarget && refreshSchedule.isRateLimited(summary.id)) {
+                        ProviderFetchOutcome(
+                            rateLimitedSnapshot(summary, refreshSchedule.rateLimitUntil(summary.id))
+                        )
+                    } else {
+                        ProviderFetchOutcome(snapshotStore.get(summary))
+                    }
+                }
+            } else {
+                val semaphore = Semaphore(MAX_CONCURRENT_REQUESTS)
+                coroutineScope {
+                    keyStore.credentials().map { credential ->
+                        async {
+                            if (targetCredentialId != null && credential.id != targetCredentialId) {
+                                ProviderFetchOutcome(snapshotStore.get(credential))
+                            } else {
+                                semaphore.withPermit {
+                                    refreshOne(credential, force)
+                                }
                             }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
             }
 
             val rawSnapshots = outcomes.map { it.snapshot }
@@ -89,7 +107,9 @@ class BalanceRepository(
     }
 
     fun schedulerHeartbeatMinutes(configuredMinutes: Int): Int {
-        val accountIntervals = keyStore.credentials().map(::effectiveRefreshIntervalMinutes)
+        val accountIntervals = keyStore.credentialsFlow.value.map {
+            effectiveRefreshIntervalMinutes(it.id, it.provider)
+        }
         return (accountIntervals + configuredMinutes.coerceIn(1, 1_440)).minOrNull() ?: 1
     }
 
@@ -101,7 +121,8 @@ class BalanceRepository(
         reloadFromCache()
     }
 
-    private fun computeCached(): List<BalanceSnapshot> = keyStore.credentials()
+    private fun computeCached(): List<BalanceSnapshot> = keyStore.credentialsFlow.value
+        .filterNot { it.needsReauth }
         .map(snapshotStore::get)
         .map(::hydrateBalancePeak)
         .map(::applyUserSettings)
@@ -189,20 +210,50 @@ class BalanceRepository(
         return outcome.copy(snapshot = withDaily)
     }
 
-    private fun effectiveRefreshIntervalMinutes(credential: ApiCredential): Int {
-        val configured = accountSettings.get(credential.id).refreshIntervalMinutes
+    private fun effectiveRefreshIntervalMinutes(credential: ApiCredential): Int =
+        effectiveRefreshIntervalMinutes(credential.id, credential.provider)
+
+    private fun effectiveRefreshIntervalMinutes(credentialId: String, provider: Provider): Int {
+        val configured = accountSettings.get(credentialId).refreshIntervalMinutes
         return if (configured > 0) {
             configured
         } else {
-            providerRegistry.recommendedRefreshIntervalMinutes(credential.provider)
+            providerRegistry.recommendedRefreshIntervalMinutes(provider)
         }
     }
 
     private fun rateLimitedSnapshot(
         credential: ApiCredential,
         retryAtEpochMillis: Long
+    ): BalanceSnapshot = rateLimitedSnapshot(
+        cached = snapshotStore.get(credential),
+        provider = credential.provider,
+        credentialId = credential.id,
+        accountLabel = credential.label,
+        keySuffix = credential.keySuffix,
+        retryAtEpochMillis = retryAtEpochMillis
+    )
+
+    private fun rateLimitedSnapshot(
+        summary: CredentialSummary,
+        retryAtEpochMillis: Long
+    ): BalanceSnapshot = rateLimitedSnapshot(
+        cached = snapshotStore.get(summary),
+        provider = summary.provider,
+        credentialId = summary.id,
+        accountLabel = summary.label,
+        keySuffix = summary.keySuffix,
+        retryAtEpochMillis = retryAtEpochMillis
+    )
+
+    private fun rateLimitedSnapshot(
+        cached: BalanceSnapshot,
+        provider: Provider,
+        credentialId: String,
+        accountLabel: String,
+        keySuffix: String,
+        retryAtEpochMillis: Long
     ): BalanceSnapshot {
-        val cached = snapshotStore.get(credential)
         return if (cached.updatedAtEpochMillis > 0L) {
             val baseDetail = (cached.detail as? SnapshotDetail.RateLimited)?.previousDetail
                 ?: cached.detail
@@ -218,16 +269,16 @@ class BalanceRepository(
             )
         } else {
             BalanceSnapshot(
-                provider = credential.provider,
-                credentialId = credential.id,
-                accountLabel = credential.label,
-                keySuffix = credential.keySuffix,
+                provider = provider,
+                credentialId = credentialId,
+                accountLabel = accountLabel,
+                keySuffix = keySuffix,
                 detail = SnapshotDetail.RateLimited(
                     retryAtEpochMillis = retryAtEpochMillis,
                     previousDetail = null
                 ),
                 balanceAmount = null,
-                currencyCode = credential.provider.defaultCurrency,
+                currencyCode = provider.defaultCurrency,
                 isManualBalance = false,
                 status = SnapshotStatus.WARNING,
                 updatedAtEpochMillis = clock.nowEpochMillis()

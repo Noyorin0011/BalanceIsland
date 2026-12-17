@@ -154,7 +154,8 @@ sealed interface SnapshotDetail {
     data class PlanQuota(
         val planType: String,
         val primary: QuotaWindow?,
-        val secondary: QuotaWindow?
+        val secondary: QuotaWindow?,
+        val accountHandle: String? = null
     ) : SnapshotDetail
 
     data class RateLimited(

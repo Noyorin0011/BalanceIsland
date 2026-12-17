@@ -1,25 +1,31 @@
 package com.noyorin.balanceisland.service
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.RoundedCorner
 import android.view.View
-import android.view.WindowInsets
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.isVisible
+import kotlin.math.abs
 import com.noyorin.balanceisland.R
 import com.noyorin.balanceisland.data.Provider
+import com.noyorin.balanceisland.display.CodexOverlayStyle
 import com.noyorin.balanceisland.display.OverlayDisplayConfig
+import com.noyorin.balanceisland.display.OverlayTextOverflowMode
 import com.noyorin.balanceisland.display.StatusBarPositionPreset
 import com.noyorin.balanceisland.domain.overlay.DisplayTextFormatter
+import com.noyorin.balanceisland.domain.overlay.OverlayDisplayEngine
 import com.noyorin.balanceisland.domain.overlay.OverlayRenderModel
 import com.noyorin.balanceisland.localization.AppLanguage
 import com.noyorin.balanceisland.localization.AppLanguagePreferences
@@ -32,23 +38,35 @@ import com.noyorin.balanceisland.providers.ProviderRegistry
 class OverlayWindowController(
     private val context: Context,
     private val onTap: () -> Unit,
-    private val onLongPress: () -> Unit
+    private val onLongPress: () -> Unit,
+    private val onDragOffsetsCommitted: (Int, Int) -> Unit = { _, _ -> }
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var windowOwnsView = false
-    private var overlayHidden = false
+    private var idleHidden = false
+    private var environmentHidden = false
+    private var dragEnabled = false
+    private var isActivelyDragging = false
 
-    private val root: FrameLayout
+    private val root: OverlayContainerView
     private val row: LinearLayout
     private val iconView: ImageView
+    private val gaugeIconView: OverlayGaugeIconView
     private val emptyBadge: TextView
-    private val statusTextView: TextView
+    private val statusTextView: LowFpsMarqueeTextView
     private val params: WindowManager.LayoutParams
 
+    private var latestConfig: OverlayDisplayConfig? = null
+    private var lastRenderModel: OverlayRenderModel? = null
     private var lastLayoutKey: LayoutKey? = null
     private var lastRowStyleKey: RowStyleKey? = null
     private var lastIconKey: IconKey? = null
     private var lastTextKey: TextStyleKey? = null
+
+    private var screenInteractive = true
+    private var hasActiveSnapshot = false
+    private var cachedLanguage: AppLanguage? = null
+    private var cachedLocalizedContext: Context? = null
 
     init {
         emptyBadge = TextView(context).apply {
@@ -61,25 +79,17 @@ class OverlayWindowController(
         iconView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
         }
-        statusTextView = TextView(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            includeFontPadding = false
-            setSingleLine(true)
-            ellipsize = TextUtils.TruncateAt.MARQUEE
-            marqueeRepeatLimit = -1
-            isSelected = true
-            setHorizontallyScrolling(true)
-            isHorizontalFadingEdgeEnabled = true
-            setFadingEdgeLength(dp(10))
-        }
+        gaugeIconView = OverlayGaugeIconView(context)
+        statusTextView = LowFpsMarqueeTextView(context)
         row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(emptyBadge)
             addView(iconView)
+            addView(gaugeIconView)
             addView(statusTextView)
         }
-        root = FrameLayout(context).apply {
+        root = OverlayContainerView(context).apply {
             setOnClickListener { onTap() }
             setOnLongClickListener {
                 onLongPress()
@@ -126,15 +136,54 @@ class OverlayWindowController(
     }
 
     fun setVisible(visible: Boolean) {
-        val nextHidden = !visible
-        if (overlayHidden == nextHidden && root.visibility == if (visible) View.VISIBLE else View.GONE) {
+        val nextIdleHidden = !visible
+        if (idleHidden == nextIdleHidden && !effectiveHidden() == root.isVisible) {
             return
         }
-        overlayHidden = nextHidden
-        root.visibility = if (visible) View.VISIBLE else View.GONE
+        idleHidden = nextIdleHidden
+        applyEffectiveVisibility(restartMarquee = visible)
     }
 
-    fun isHidden(): Boolean = overlayHidden
+    fun setEnvironmentHidden(hidden: Boolean) {
+        if (environmentHidden == hidden) return
+        environmentHidden = hidden
+        applyEffectiveVisibility(restartMarquee = !hidden)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    fun setDragRepositionEnabled(enabled: Boolean) {
+        if (dragEnabled == enabled) return
+        dragEnabled = enabled
+        if (!enabled) {
+            isActivelyDragging = false
+        }
+        root.setOnTouchListener(if (enabled) createDragTouchListener() else null)
+        lastRowStyleKey = null
+        lastRenderModel?.let(::applyRowStyle)
+        applyEffectiveVisibility(restartMarquee = !enabled)
+    }
+
+    fun setScreenInteractive(interactive: Boolean) {
+        if (screenInteractive == interactive) return
+        screenInteractive = interactive
+        statusTextView.setMarqueeAllowed(canAnimateMarquee(), restart = interactive)
+    }
+
+    fun restartMarquee() = statusTextView.restartMarquee()
+
+    fun onDisplayMetricsChanged() {
+        lastLayoutKey = null
+        lastRowStyleKey = null
+        lastIconKey = null
+        lastTextKey = null
+        cachedLanguage = null
+        cachedLocalizedContext = null
+        statusTextView.invalidateDisplayMetrics()
+    }
+
+    fun isHidden(): Boolean = effectiveHidden()
+
+    fun isIdleHidden(): Boolean = idleHidden
 
     fun render(
         model: OverlayRenderModel,
@@ -142,65 +191,112 @@ class OverlayWindowController(
         language: AppLanguage,
         nowMillis: Long
     ) {
+        lastRenderModel = model
         updateLayoutParams(config)
-
-        val rowStyleKey = RowStyleKey(
-            hasBackgroundPill = model.hasBackgroundPill,
-            backgroundColorArgb = model.backgroundColorArgb
-        )
-        if (rowStyleKey != lastRowStyleKey) {
-            lastRowStyleKey = rowStyleKey
-            row.background = model.backgroundColorArgb?.let {
-                roundedBackground(it, BACKGROUND_RADIUS_DP)
-            }
-            row.elevation = if (model.hasBackgroundPill) dp(1).toFloat() else 0f
-            val hPad = if (model.hasBackgroundPill) dp(BACKGROUND_HORIZONTAL_PADDING_DP) else 0
-            val vPad = if (model.hasBackgroundPill) BACKGROUND_VERTICAL_PADDING_PX else 0
-            row.setPadding(hPad, vPad, hPad, vPad)
-        }
+        applyRowStyle(model)
 
         val snapshot = model.selectedSnapshot
+        val showGaugeIcon = model.codexOverlayStyle == CodexOverlayStyle.GAUGE_ICON &&
+            OverlayDisplayEngine.isPlanQuotaSnapshot(snapshot)
+        val res = displayResources()
+        val resConfig = res.configuration
+        val metrics = res.displayMetrics
+        val outlineColor = model.outlineColorArgb
+        val hasOutline = outlineColor != null && model.outlineRadiusDp > 0f
+        val outlineRadiusPx = if (hasOutline) {
+            model.outlineRadiusDp * metrics.density
+        } else {
+            0f
+        }
+        val gaugeSpec = if (showGaugeIcon && snapshot != null) {
+            StatusBarGaugePolicy.resolveSnapshot(snapshot)
+        } else {
+            null
+        }
+
         val iconKey = IconKey(
             provider = snapshot?.provider,
-            iconSizeDp = model.iconSizeDp
+            iconSizeDp = model.iconSizeDp,
+            showGaugeIcon = showGaugeIcon,
+            hasBackgroundPill = model.hasBackgroundPill,
+            densityDpi = resConfig.densityDpi,
+            fontScale = resConfig.fontScale,
+            smallestWidthDp = resConfig.smallestScreenWidthDp
         )
         if (iconKey != lastIconKey) {
             lastIconKey = iconKey
-            val sizePx = dp(model.iconSizeDp)
-            if (snapshot == null) {
-                emptyBadge.visibility = View.VISIBLE
-                iconView.visibility = View.GONE
-                emptyBadge.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
-            } else {
-                emptyBadge.visibility = View.GONE
-                iconView.visibility = View.VISIBLE
-                iconView.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
-                val spec = ProviderRegistry.iconSpec(snapshot.provider)
-                iconView.setImageResource(spec.drawableRes)
-                val badgeBg = spec.badgeBackgroundArgb
-                if (badgeBg != null) {
-                    val pad = dp(2)
-                    iconView.setPadding(pad, pad, pad, pad)
-                    iconView.background = roundedBackground(badgeBg, 9f)
-                } else {
-                    iconView.setPadding(0, 0, 0, 0)
-                    iconView.background = null
+            val sizePx = scaledIconPx(model.iconSizeDp)
+            when {
+                snapshot == null -> {
+                    emptyBadge.isVisible = true
+                    iconView.isVisible = false
+                    gaugeIconView.isVisible = false
+                    emptyBadge.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
                 }
-                iconView.contentDescription = snapshot.provider.displayName
+                showGaugeIcon -> {
+                    emptyBadge.isVisible = false
+                    iconView.isVisible = false
+                    gaugeIconView.isVisible = true
+                    val gaugeSizePx = scaledIconPx(
+                        if (model.hasBackgroundPill) GAUGE_PILL_SIZE_DP else GAUGE_PLAIN_SIZE_DP
+                    )
+                    gaugeIconView.layoutParams = LinearLayout.LayoutParams(gaugeSizePx, gaugeSizePx)
+                }
+                else -> {
+                    emptyBadge.isVisible = false
+                    iconView.isVisible = true
+                    gaugeIconView.isVisible = false
+                    iconView.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+                    val spec = ProviderRegistry.iconSpec(snapshot.provider)
+                    iconView.setImageResource(spec.drawableRes)
+                    val badgeBg = spec.badgeBackgroundArgb
+                    if (badgeBg != null) {
+                        val pad = dp(2)
+                        iconView.setPadding(pad, pad, pad, pad)
+                        iconView.background = roundedBackground(badgeBg, 9f)
+                    } else {
+                        iconView.setPadding(0, 0, 0, 0)
+                        iconView.background = null
+                    }
+                    iconView.contentDescription = snapshot.provider.displayName
+                }
             }
         }
-
-        val localizedContext = AppLanguagePreferences.wrap(context)
-        val displayText = if (snapshot == null) {
-            localizedContext.getString(R.string.configure_api)
-        } else {
-            val compactText = DisplayTextFormatter.compact(
-                context = localizedContext,
-                snapshot = snapshot,
-                showToday = model.showToday,
-                nowMillis = nowMillis
+        if (showGaugeIcon && gaugeSpec != null) {
+            gaugeIconView.update(
+                spec = gaugeSpec,
+                activeColorArgb = model.displayTextColorArgb,
+                outlineColorArgb = if (hasOutline) outlineColor else null,
+                outlineRadiusPx = outlineRadiusPx
             )
-            " ${model.accountQualifier}$compactText"
+            gaugeIconView.contentDescription = snapshot?.provider?.displayName
+        }
+
+        if (showGaugeIcon && model.accountQualifier.isEmpty()) {
+            statusTextView.isVisible = false
+            hasActiveSnapshot = false
+            lastTextKey = null
+            statusTextView.setMarqueeAllowed(allowed = false, restart = false)
+            return
+        }
+
+        statusTextView.isVisible = true
+        val localizedContext = localizedContextFor(language)
+        val displayText = when {
+            snapshot == null -> localizedContext.getString(R.string.configure_api)
+            showGaugeIcon -> " ${model.accountQualifier}"
+            else -> {
+                val compactText = DisplayTextFormatter.compact(
+                    context = localizedContext,
+                    snapshot = snapshot,
+                    showToday = model.showToday,
+                    nowMillis = nowMillis,
+                    contentWidthDp = model.contentWidthDp,
+                    overflowMode = model.textOverflowMode,
+                    hasAccountQualifier = model.accountQualifier.isNotEmpty()
+                )
+                " ${model.accountQualifier}$compactText"
+            }
         }
 
         val textKey = TextStyleKey(
@@ -210,50 +306,47 @@ class OverlayWindowController(
             outlineColorArgb = model.outlineColorArgb,
             outlineRadiusDp = model.outlineRadiusDp,
             isEmptyState = snapshot == null,
-            contentWidthDp = model.contentWidthDp
+            contentWidthDp = model.contentWidthDp,
+            overflowMode = model.textOverflowMode,
+            showGaugeIcon = showGaugeIcon,
+            densityDpi = resConfig.densityDpi,
+            fontScale = resConfig.fontScale,
+            smallestWidthDp = resConfig.smallestScreenWidthDp
         )
         if (textKey != lastTextKey) {
             lastTextKey = textKey
-            if (statusTextView.text.toString() != displayText) {
-                statusTextView.text = displayText
-            }
-            statusTextView.setTextColor(model.displayTextColorArgb)
-            statusTextView.textSize = if (snapshot == null) 12f else 11.5f
-            if (snapshot == null) {
-                statusTextView.minWidth = 0
-                statusTextView.maxWidth = Int.MAX_VALUE
-                statusTextView.isSelected = false
+            val horizontalPad = if (hasOutline) dp(2) else 0
+            val repeatLimit = if (model.textOverflowMode == OverlayTextOverflowMode.INFINITE_MARQUEE) {
+                LowFpsMarqueeState.REPEAT_INFINITE
             } else {
-                val widthPx = dp(model.contentWidthDp)
-                statusTextView.minWidth = widthPx
-                statusTextView.maxWidth = widthPx
-                statusTextView.isSelected = true
+                LowFpsMarqueeState.DEFAULT_REPEAT_LIMIT
             }
-            val outlineColor = model.outlineColorArgb
-            if (outlineColor != null && model.outlineRadiusDp > 0f) {
-                val pad = dp(2)
-                statusTextView.setPadding(pad, 0, pad, 0)
-                statusTextView.setShadowLayer(
-                    model.outlineRadiusDp * context.resources.displayMetrics.density,
-                    0f,
-                    0f,
-                    outlineColor
-                )
-            } else {
-                statusTextView.setPadding(0, 0, 0, 0)
-                statusTextView.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-            }
+
+            hasActiveSnapshot = snapshot != null && !showGaugeIcon
+            statusTextView.updateContent(
+                text = displayText,
+                textColorArgb = model.displayTextColorArgb,
+                textSizeSp = if (snapshot == null) 12f else 11.5f,
+                fixedWidthPx = if (snapshot == null || showGaugeIcon) null else dp(model.contentWidthDp),
+                outlineColorArgb = if (hasOutline) outlineColor else null,
+                outlineRadiusPx = outlineRadiusPx,
+                horizontalPaddingPx = horizontalPad,
+                restart = false,
+                repeatLimit = repeatLimit
+            )
+            statusTextView.setMarqueeAllowed(
+                allowed = canAnimateMarquee(),
+                restart = false
+            )
         }
     }
 
     fun updateLayoutParams(config: OverlayDisplayConfig) {
+        latestConfig = config
+        if (isActivelyDragging) return
         val preset = config.position
         val gravity = Gravity.TOP or if (preset.alignStart) Gravity.START else Gravity.END
-        val baseInset = if (preset.roundedCornerSafeArea) {
-            safeHorizontalInsetPx(preset.alignStart)
-        } else {
-            dp(MIN_EDGE_INSET_DP)
-        }
+        val baseInset = baseHorizontalInsetPx(preset)
         val nextX = baseInset + dp(config.horizontalOffsetDp)
         val nextY = dp(config.verticalOffsetDp)
         val nextHeight = dp(STATUS_BAR_TEXT_HEIGHT_DP)
@@ -261,7 +354,8 @@ class OverlayWindowController(
             preset = preset,
             x = nextX,
             y = nextY,
-            height = nextHeight
+            height = nextHeight,
+            densityDpi = displayResources().configuration.densityDpi
         )
         if (nextLayoutKey == lastLayoutKey) return
         lastLayoutKey = nextLayoutKey
@@ -276,11 +370,174 @@ class OverlayWindowController(
     }
 
     fun destroy() {
+        root.setOnTouchListener(null)
+        isActivelyDragging = false
+        statusTextView.release()
         if (windowOwnsView) {
             runCatching { windowManager.removeView(root) }
             windowOwnsView = false
         }
     }
+
+    private fun applyRowStyle(model: OverlayRenderModel) {
+        val rowStyleKey = RowStyleKey(
+            hasBackgroundPill = model.hasBackgroundPill,
+            backgroundColorArgb = model.backgroundColorArgb,
+            dragHighlight = dragEnabled,
+            densityDpi = displayResources().configuration.densityDpi
+        )
+        if (rowStyleKey == lastRowStyleKey) return
+        lastRowStyleKey = rowStyleKey
+        if (dragEnabled) {
+            row.background = dragHighlightBackground()
+            row.elevation = dp(2).toFloat()
+            val hPad = dp(BACKGROUND_HORIZONTAL_PADDING_DP)
+            val vPad = dp(1)
+            row.setPadding(hPad, vPad, hPad, vPad)
+        } else {
+            row.background = model.backgroundColorArgb?.let {
+                roundedBackground(it, BACKGROUND_RADIUS_DP)
+            }
+            row.elevation = if (model.hasBackgroundPill) dp(1).toFloat() else 0f
+            val hPad = if (model.hasBackgroundPill) dp(BACKGROUND_HORIZONTAL_PADDING_DP) else 0
+            val vPad = if (model.hasBackgroundPill) BACKGROUND_VERTICAL_PADDING_PX else 0
+            row.setPadding(hPad, vPad, hPad, vPad)
+        }
+    }
+
+    private fun effectiveHidden(): Boolean = !dragEnabled && (idleHidden || environmentHidden)
+
+    private fun applyEffectiveVisibility(restartMarquee: Boolean) {
+        val visible = !effectiveHidden()
+        if (root.isVisible != visible) {
+            root.isVisible = visible
+        }
+        statusTextView.setMarqueeAllowed(canAnimateMarquee(), restart = restartMarquee && visible)
+    }
+
+    private fun baseHorizontalInsetPx(preset: StatusBarPositionPreset): Int =
+        if (preset.roundedCornerSafeArea) {
+            safeHorizontalInsetPx(preset.alignStart)
+        } else {
+            dp(MIN_EDGE_INSET_DP)
+        }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createDragTouchListener(): View.OnTouchListener {
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        var downRawX = 0f
+        var downRawY = 0f
+        var startParamsX = 0
+        var startParamsY = 0
+        var baseInsetPx = 0
+        var dragging = false
+        var lastHorizontalDp = 0
+        var lastVerticalDp = 0
+
+        return View.OnTouchListener { view, event ->
+            val config = latestConfig
+            val preset = config?.position ?: StatusBarPositionPreset.LEFT_SAFE
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startParamsX = params.x
+                    startParamsY = params.y
+                    baseInsetPx = baseHorizontalInsetPx(preset)
+                    lastHorizontalDp = config?.horizontalOffsetDp ?: 0
+                    lastVerticalDp = config?.verticalOffsetDp ?: 0
+                    dragging = false
+                    isActivelyDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downRawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        dragging = true
+                        isActivelyDragging = true
+                    }
+                    if (dragging) {
+                        val nextOffsets = OverlayDragMath.computeOffsets(
+                            alignStart = preset.alignStart,
+                            startParamsX = startParamsX,
+                            startParamsY = startParamsY,
+                            deltaX = dx,
+                            deltaY = dy,
+                            baseInsetPx = baseInsetPx,
+                            density = displayResources().displayMetrics.density
+                        )
+                        lastHorizontalDp = nextOffsets.horizontalOffsetDp
+                        lastVerticalDp = nextOffsets.verticalOffsetDp
+                        val nextX = baseInsetPx + dp(lastHorizontalDp)
+                        val nextY = dp(lastVerticalDp)
+                        if (params.x != nextX || params.y != nextY) {
+                            params.x = nextX
+                            params.y = nextY
+                            lastLayoutKey = LayoutKey(
+                                preset = preset,
+                                x = nextX,
+                                y = nextY,
+                                height = params.height,
+                                densityDpi = displayResources().configuration.densityDpi
+                            )
+                            if (windowOwnsView && root.isAttachedToWindow) {
+                                windowManager.updateViewLayout(root, params)
+                            }
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        dragging = false
+                        isActivelyDragging = false
+                        onDragOffsetsCommitted(lastHorizontalDp, lastVerticalDp)
+                    } else {
+                        view.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        dragging = false
+                        isActivelyDragging = false
+                        onDragOffsetsCommitted(lastHorizontalDp, lastVerticalDp)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun dragHighlightBackground(): GradientDrawable {
+        val density = displayResources().displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(DRAG_HIGHLIGHT_FILL_ARGB)
+            setStroke((1.5f * density).toInt().coerceAtLeast(1), DRAG_HIGHLIGHT_STROKE_ARGB)
+            cornerRadius = BACKGROUND_RADIUS_DP * density
+        }
+    }
+
+    private fun localizedContextFor(language: AppLanguage): Context {
+        val cached = cachedLocalizedContext
+        if (cached != null && cachedLanguage == language) {
+            return cached
+        }
+        return AppLanguagePreferences.wrap(context).also { wrapped ->
+            cachedLanguage = language
+            cachedLocalizedContext = wrapped
+        }
+    }
+
+    private fun canAnimateMarquee(): Boolean = OverlayTickPolicy.shouldAnimateMarquee(
+        hasActiveSnapshot = hasActiveSnapshot,
+        textOverflows = true,
+        overlayVisible = !effectiveHidden(),
+        screenInteractive = screenInteractive
+    )
 
     private fun safeHorizontalInsetPx(alignStart: Boolean): Int {
         var inset = dp(MIN_SAFE_INSET_DP)
@@ -306,26 +563,51 @@ class OverlayWindowController(
     private fun roundedBackground(color: Int, radiusDp: Float) = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         setColor(color)
-        cornerRadius = radiusDp * context.resources.displayMetrics.density
+        cornerRadius = radiusDp * displayResources().displayMetrics.density
     }
 
-    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
+    private fun displayResources() = context.resources
+
+    private fun scaledIconPx(baseDp: Int): Int {
+        val res = displayResources()
+        val config = res.configuration
+        return OverlayScalePolicy.iconSizePx(
+            baseDp = baseDp,
+            density = res.displayMetrics.density,
+            fontScale = config.fontScale,
+            smallestScreenWidthDp = config.smallestScreenWidthDp
+        )
+    }
+
+    private fun dp(value: Int): Int = (value * displayResources().displayMetrics.density).toInt()
+
+    private class OverlayContainerView(context: Context) : FrameLayout(context) {
+        override fun performClick(): Boolean = super.performClick()
+    }
 
     private data class LayoutKey(
         val preset: StatusBarPositionPreset,
         val x: Int,
         val y: Int,
-        val height: Int
+        val height: Int,
+        val densityDpi: Int
     )
 
     private data class RowStyleKey(
         val hasBackgroundPill: Boolean,
-        val backgroundColorArgb: Int?
+        val backgroundColorArgb: Int?,
+        val dragHighlight: Boolean,
+        val densityDpi: Int
     )
 
     private data class IconKey(
         val provider: Provider?,
-        val iconSizeDp: Int
+        val iconSizeDp: Int,
+        val showGaugeIcon: Boolean,
+        val hasBackgroundPill: Boolean,
+        val densityDpi: Int,
+        val fontScale: Float,
+        val smallestWidthDp: Int
     )
 
     private data class TextStyleKey(
@@ -335,15 +617,24 @@ class OverlayWindowController(
         val outlineColorArgb: Int?,
         val outlineRadiusDp: Float,
         val isEmptyState: Boolean,
-        val contentWidthDp: Int
+        val contentWidthDp: Int,
+        val overflowMode: OverlayTextOverflowMode,
+        val showGaugeIcon: Boolean,
+        val densityDpi: Int,
+        val fontScale: Float,
+        val smallestWidthDp: Int
     )
 
     companion object {
-        private const val STATUS_BAR_TEXT_HEIGHT_DP = 26
+        private const val STATUS_BAR_TEXT_HEIGHT_DP = 22
+        private const val GAUGE_PLAIN_SIZE_DP = 16
+        private const val GAUGE_PILL_SIZE_DP = 14
         private const val BACKGROUND_RADIUS_DP = 4f
         private const val BACKGROUND_HORIZONTAL_PADDING_DP = 3
         private const val BACKGROUND_VERTICAL_PADDING_PX = 1
         private const val MIN_SAFE_INSET_DP = 16
         private const val MIN_EDGE_INSET_DP = 4
+        private const val DRAG_HIGHLIGHT_FILL_ARGB = 0xB8000000.toInt()
+        private const val DRAG_HIGHLIGHT_STROKE_ARGB = 0xFF68B4FF.toInt()
     }
 }

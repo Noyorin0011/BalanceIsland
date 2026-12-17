@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import com.noyorin.balanceisland.R
 import com.noyorin.balanceisland.data.Provider
 import com.noyorin.balanceisland.display.BalanceContentMode
+import com.noyorin.balanceisland.display.CodexOverlayStyle
+import com.noyorin.balanceisland.display.OverlayTextOverflowMode
 import com.noyorin.balanceisland.display.ProviderDisplayMode
 import com.noyorin.balanceisland.display.StatusBarPositionPreset
 import com.noyorin.balanceisland.display.StatusBarTextColor
@@ -43,6 +45,7 @@ import com.noyorin.balanceisland.ui.components.CompactChipGroup
 import com.noyorin.balanceisland.ui.components.CompactFilterChip
 import com.noyorin.balanceisland.ui.components.HelpInfoButton
 import com.noyorin.balanceisland.ui.components.SettingDropdownRow
+import com.noyorin.balanceisland.ui.components.SettingSwitchRow
 import com.noyorin.balanceisland.ui.components.SettingsGroupCard
 import com.noyorin.balanceisland.ui.components.StatusBarPreview
 import com.noyorin.balanceisland.ui.components.aeroDividerColor
@@ -55,6 +58,10 @@ fun DisplayScreen(
     onSetDisplayMode: (ProviderDisplayMode) -> Unit,
     onSetProviderGroup: (Set<Provider>) -> Unit,
     onSetContentMode: (BalanceContentMode) -> Unit,
+    onSetTextOverflowMode: (OverlayTextOverflowMode) -> Unit,
+    onSetCodexOverlayStyle: (CodexOverlayStyle) -> Unit,
+    onSetHideInLandscape: (Boolean) -> Unit,
+    onSetDragRepositionEnabled: (Boolean) -> Unit,
     onSetPositionPreset: (StatusBarPositionPreset) -> Unit,
     onSetHorizontalOffsetDp: (Int) -> Unit,
     onSetVerticalOffsetDp: (Int) -> Unit,
@@ -80,7 +87,8 @@ fun DisplayScreen(
     ) {
         StatusBarPreview(
             snapshots = state.snapshots,
-            config = config
+            config = config,
+            accountSettings = state.accountSettings
         )
     }
 
@@ -174,6 +182,28 @@ fun DisplayScreen(
         HorizontalDivider(color = aeroDividerColor())
 
         SettingDropdownRow(
+            label = stringResource(R.string.section_overflow_mode),
+            options = OverlayTextOverflowMode.entries,
+            selected = config.textOverflowMode,
+            optionLabel = { it.localizedLabel() },
+            helpBody = stringResource(R.string.overflow_mode_help),
+            onSelect = onSetTextOverflowMode
+        )
+
+        HorizontalDivider(color = aeroDividerColor())
+
+        SettingDropdownRow(
+            label = stringResource(R.string.section_codex_overlay_style),
+            options = CodexOverlayStyle.entries,
+            selected = config.codexOverlayStyle,
+            optionLabel = { it.localizedLabel() },
+            helpBody = stringResource(R.string.codex_overlay_style_help),
+            onSelect = onSetCodexOverlayStyle
+        )
+
+        HorizontalDivider(color = aeroDividerColor())
+
+        SettingDropdownRow(
             label = stringResource(R.string.section_style),
             options = StatusBarVisualStyle.entries,
             selected = config.visualStyle,
@@ -236,6 +266,25 @@ fun DisplayScreen(
             optionLabel = { it.localizedLabel() },
             helpBody = stringResource(R.string.safe_area_help),
             onSelect = onSetPositionPreset
+        )
+
+        HorizontalDivider(color = aeroDividerColor())
+
+        SettingSwitchRow(
+            label = stringResource(R.string.hide_in_landscape_title),
+            checked = config.hideInLandscape,
+            onCheckedChange = onSetHideInLandscape,
+            helpBody = stringResource(R.string.hide_in_landscape_help)
+        )
+
+        HorizontalDivider(color = aeroDividerColor())
+
+        SettingSwitchRow(
+            label = stringResource(R.string.drag_reposition_title),
+            checked = state.runtimeState.dragRepositionEnabled,
+            onCheckedChange = onSetDragRepositionEnabled,
+            enabled = state.runtimeState.isOverlayActive,
+            helpBody = stringResource(R.string.drag_reposition_help)
         )
 
         HorizontalDivider(color = aeroDividerColor())

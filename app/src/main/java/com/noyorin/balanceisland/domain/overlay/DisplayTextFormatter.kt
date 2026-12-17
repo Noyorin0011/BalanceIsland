@@ -6,6 +6,8 @@ import com.noyorin.balanceisland.data.BalanceSnapshot
 import com.noyorin.balanceisland.data.QuotaWindow
 import com.noyorin.balanceisland.data.SnapshotDetail
 import com.noyorin.balanceisland.data.SnapshotErrorKind
+import com.noyorin.balanceisland.display.OverlayDisplayConfig
+import com.noyorin.balanceisland.display.OverlayTextOverflowMode
 import com.noyorin.balanceisland.domain.plan.PlanCountdownCalculator
 import com.noyorin.balanceisland.domain.plan.PlanWindowClassifier
 import com.noyorin.balanceisland.domain.plan.PlanWindowKind
@@ -36,12 +38,21 @@ object DisplayTextFormatter {
         context: Context,
         snapshot: BalanceSnapshot,
         showToday: Boolean,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        contentWidthDp: Int = OverlayDisplayConfig().contentWidthDp,
+        overflowMode: OverlayTextOverflowMode = OverlayTextOverflowMode.AUTO_ADAPTIVE,
+        hasAccountQualifier: Boolean = false
     ): String {
         val strings = AppLanguagePreferences.wrap(context)
-        if (snapshot.detail is SnapshotDetail.PlanQuota) {
-            return formatPlanCompact(strings, snapshot.detail, nowMillis)
-                ?: formatPrimary(strings, snapshot, snapshot.detail, nowMillis)
+        val effectiveDetail = unwrapCompactDetail(snapshot)
+        if (effectiveDetail is SnapshotDetail.PlanQuota) {
+            return formatPlanOverlay(
+                plan = effectiveDetail,
+                contentWidthDp = contentWidthDp,
+                overflowMode = overflowMode,
+                hasAccountQualifier = hasAccountQualifier,
+                nowMillis = nowMillis
+            ) ?: strings.getString(R.string.plan_no_data)
         }
         val todayUsed = snapshot.todayUsedAmount
         val balance = snapshot.balanceAmount
@@ -116,7 +127,7 @@ object DisplayTextFormatter {
             currencyAmount(snapshot.currencyCode, detail.spent)
         )
         SnapshotDetail.KeyValid -> strings.getString(R.string.snapshot_key_valid)
-        is SnapshotDetail.PlanQuota -> formatPlanCompact(strings, detail, nowMillis)
+        is SnapshotDetail.PlanQuota -> formatPlanVerbose(strings, detail, nowMillis)
             ?: strings.getString(R.string.plan_no_data)
         is SnapshotDetail.RateLimited -> {
             val base = detail.previousDetail
@@ -225,7 +236,189 @@ object DisplayTextFormatter {
             ?: strings.getString(R.string.error_unknown)
     }
 
-    private fun formatPlanCompact(
+    private const val QUALIFIER_RESERVED_WIDTH_DP = 44
+    private const val PLAN_FULL_WIDTH_DP = 125
+    private const val PLAN_MEDIUM_WIDTH_DP = 85
+    private const val PLAN_ULTRA_NARROW_SINGLE_DP = 56
+    private const val PLAN_URGENT_THRESHOLD_PERCENT = 15
+
+    fun formatCompactCountdown(
+        resetAtSeconds: Long,
+        windowSeconds: Long?,
+        nowMillis: Long
+    ): String {
+        val countdown = PlanCountdownCalculator.countdown(resetAtSeconds, nowMillis)
+        return when (PlanWindowClassifier.classify(windowSeconds)) {
+            PlanWindowKind.FIVE_HOUR -> String.format(
+                Locale.US,
+                "%d:%02d",
+                countdown.days * 24L + countdown.hours,
+                countdown.minutes
+            )
+            PlanWindowKind.WEEKLY -> {
+                val hours = if (countdown.days == 0L && countdown.hours == 0L && countdown.minutes > 0L) {
+                    1L
+                } else {
+                    countdown.hours
+                }
+                String.format(Locale.US, "%d:%02d", countdown.days, hours)
+            }
+            PlanWindowKind.UNKNOWN -> if (countdown.days > 0L) {
+                String.format(Locale.US, "%d:%02d", countdown.days, countdown.hours)
+            } else {
+                String.format(Locale.US, "%d:%02d", countdown.hours, countdown.minutes)
+            }
+        }
+    }
+
+    fun formatPlanOverlay(
+        plan: SnapshotDetail.PlanQuota,
+        contentWidthDp: Int,
+        overflowMode: OverlayTextOverflowMode,
+        hasAccountQualifier: Boolean,
+        nowMillis: Long
+    ): String? {
+        val planLayout = resolveOverlayPlanLayout(
+            plan = plan,
+            contentWidthDp = contentWidthDp,
+            overflowMode = overflowMode,
+            hasAccountQualifier = hasAccountQualifier
+        ) ?: return null
+
+        val primaryText = formatOverlaySegment(planLayout.first, planLayout.firstWithReset, nowMillis)
+        val second = planLayout.second ?: return primaryText
+        val secondaryText = formatOverlaySegment(second, planLayout.secondWithReset, nowMillis)
+        val separator = if (!planLayout.firstWithReset && !planLayout.secondWithReset) "·" else " · "
+        return "$primaryText$separator$secondaryText"
+    }
+
+    fun planOverlayShowsCountdown(
+        plan: SnapshotDetail.PlanQuota,
+        contentWidthDp: Int,
+        overflowMode: OverlayTextOverflowMode,
+        hasAccountQualifier: Boolean
+    ): Boolean {
+        val planLayout = resolveOverlayPlanLayout(
+            plan = plan,
+            contentWidthDp = contentWidthDp,
+            overflowMode = overflowMode,
+            hasAccountQualifier = hasAccountQualifier
+        ) ?: return false
+        return (planLayout.firstWithReset && planLayout.first.resetAtEpochSeconds != null) ||
+            (planLayout.secondWithReset && planLayout.second?.resetAtEpochSeconds != null)
+    }
+
+    private data class OverlayPlanLayout(
+        val first: QuotaWindow,
+        val firstWithReset: Boolean,
+        val second: QuotaWindow?,
+        val secondWithReset: Boolean
+    )
+
+    private fun resolveOverlayPlanLayout(
+        plan: SnapshotDetail.PlanQuota,
+        contentWidthDp: Int,
+        overflowMode: OverlayTextOverflowMode,
+        hasAccountQualifier: Boolean
+    ): OverlayPlanLayout? {
+        val windows = listOfNotNull(plan.primary, plan.secondary)
+        if (windows.isEmpty()) return null
+
+        if (overflowMode == OverlayTextOverflowMode.INFINITE_MARQUEE) {
+            return if (windows.size == 1) {
+                OverlayPlanLayout(windows[0], true, null, false)
+            } else {
+                OverlayPlanLayout(windows[0], true, windows[1], true)
+            }
+        }
+
+        val availableWidthDp = (
+            contentWidthDp - if (hasAccountQualifier) QUALIFIER_RESERVED_WIDTH_DP else 0
+            ).coerceAtLeast(0)
+
+        if (windows.size == 1) {
+            return OverlayPlanLayout(
+                first = windows[0],
+                firstWithReset = availableWidthDp >= PLAN_ULTRA_NARROW_SINGLE_DP,
+                second = null,
+                secondWithReset = false
+            )
+        }
+
+        val primary = windows[0]
+        val secondary = windows[1]
+        return when {
+            availableWidthDp >= PLAN_FULL_WIDTH_DP -> OverlayPlanLayout(
+                first = primary,
+                firstWithReset = true,
+                second = secondary,
+                secondWithReset = true
+            )
+            availableWidthDp >= PLAN_MEDIUM_WIDTH_DP -> {
+                val showSecondaryReset =
+                    secondary.remainingPercent <= PLAN_URGENT_THRESHOLD_PERCENT &&
+                        secondary.remainingPercent < primary.remainingPercent
+                OverlayPlanLayout(
+                    first = primary,
+                    firstWithReset = !showSecondaryReset,
+                    second = secondary,
+                    secondWithReset = showSecondaryReset
+                )
+            }
+            primary.remainingPercent <= PLAN_URGENT_THRESHOLD_PERCENT ||
+                secondary.remainingPercent <= PLAN_URGENT_THRESHOLD_PERCENT -> {
+                val urgent = if (secondary.remainingPercent < primary.remainingPercent) {
+                    secondary
+                } else {
+                    primary
+                }
+                OverlayPlanLayout(
+                    first = urgent,
+                    firstWithReset = true,
+                    second = null,
+                    secondWithReset = false
+                )
+            }
+            else -> OverlayPlanLayout(
+                first = primary,
+                firstWithReset = false,
+                second = secondary,
+                secondWithReset = false
+            )
+        }
+    }
+
+    private fun formatOverlaySegment(
+        window: QuotaWindow,
+        includeReset: Boolean,
+        nowMillis: Long
+    ): String {
+        if (!includeReset) {
+            return formatWindowPercentOnly(window)
+        }
+        return formatWindowFull(window, nowMillis)
+    }
+
+    private fun formatWindowFull(window: QuotaWindow, nowMillis: Long): String {
+        val customPrefix = window.customLabel?.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
+        val reset = window.resetAtEpochSeconds?.let { resetAt ->
+            formatCompactCountdown(resetAt, window.windowSeconds, nowMillis)
+        }
+        return "$customPrefix${window.remainingPercent}%${reset?.let { "/$it" }.orEmpty()}"
+    }
+
+    private fun formatWindowPercentOnly(window: QuotaWindow): String = "${window.remainingPercent}%"
+
+    private fun unwrapCompactDetail(snapshot: BalanceSnapshot): SnapshotDetail =
+        when (val detail = snapshot.detail) {
+            is SnapshotDetail.RateLimited -> {
+                val previous = detail.previousDetail
+                if (previous != null && snapshot.updatedAtEpochMillis > 0L) previous else detail
+            }
+            else -> detail
+        }
+
+    private fun formatPlanVerbose(
         strings: Context,
         plan: SnapshotDetail.PlanQuota,
         nowMillis: Long

@@ -9,7 +9,10 @@ import com.noyorin.balanceisland.display.AppDesignStyle
 import com.noyorin.balanceisland.display.AppThemeColorPreset
 import com.noyorin.balanceisland.display.AppThemeMode
 import com.noyorin.balanceisland.display.BalanceContentMode
+import com.noyorin.balanceisland.display.CodexOverlayStyle
+import com.noyorin.balanceisland.display.OverlayTextOverflowMode
 import com.noyorin.balanceisland.display.ProviderDisplayMode
+import com.noyorin.balanceisland.display.ScreenOffRefreshMode
 import com.noyorin.balanceisland.display.StatusBarPositionPreset
 import com.noyorin.balanceisland.display.StatusBarTextColor
 import com.noyorin.balanceisland.display.StatusBarVisualStyle
@@ -50,6 +53,31 @@ fun BalanceContentMode.localizedLabel(): String = stringResource(
         BalanceContentMode.BALANCE_ONLY -> R.string.content_balance_only
         BalanceContentMode.TODAY_AND_BALANCE -> R.string.content_today_balance
         BalanceContentMode.AUTO_ROTATE -> R.string.content_auto_rotate
+    }
+)
+
+@Composable
+fun OverlayTextOverflowMode.localizedLabel(): String = stringResource(
+    when (this) {
+        OverlayTextOverflowMode.AUTO_ADAPTIVE -> R.string.overflow_mode_auto_adaptive
+        OverlayTextOverflowMode.INFINITE_MARQUEE -> R.string.overflow_mode_infinite_marquee
+    }
+)
+
+@Composable
+fun CodexOverlayStyle.localizedLabel(): String = stringResource(
+    when (this) {
+        CodexOverlayStyle.TEXT -> R.string.codex_style_text
+        CodexOverlayStyle.GAUGE_ICON -> R.string.codex_style_gauge_icon
+    }
+)
+
+@Composable
+fun ScreenOffRefreshMode.localizedLabel(): String = stringResource(
+    when (this) {
+        ScreenOffRefreshMode.NORMAL -> R.string.screen_off_refresh_normal
+        ScreenOffRefreshMode.REDUCED_30M -> R.string.screen_off_refresh_reduced
+        ScreenOffRefreshMode.PAUSE -> R.string.screen_off_refresh_pause
     }
 )
 

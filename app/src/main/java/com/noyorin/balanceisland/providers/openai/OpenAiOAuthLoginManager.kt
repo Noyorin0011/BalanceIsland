@@ -219,7 +219,8 @@ class OpenAiOAuthLoginManager(
         val subjectKey = bundle.accountId
             ?: OAuthTokenBundle.maskEmail(bundle.email)
         val effectiveLabel = label.trim().ifBlank {
-            OAuthTokenBundle.maskEmail(bundle.email)?.take(12).orEmpty()
+            bundle.resolvedDisplayName()?.take(24)
+                ?: OAuthTokenBundle.maskEmail(bundle.resolvedEmail())?.take(12).orEmpty()
         }
         val saved = credentialVault.addOrUpdateOAuthCredential(
             provider = Provider.CHATGPT_CODEX,

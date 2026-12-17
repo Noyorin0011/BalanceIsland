@@ -52,6 +52,22 @@ enum class BalanceContentMode {
     AUTO_ROTATE
 }
 
+enum class OverlayTextOverflowMode {
+    AUTO_ADAPTIVE,
+    INFINITE_MARQUEE
+}
+
+enum class ScreenOffRefreshMode {
+    NORMAL,
+    REDUCED_30M,
+    PAUSE
+}
+
+enum class CodexOverlayStyle {
+    TEXT,
+    GAUGE_ICON
+}
+
 /** Contrast helpers shared by the settings preview and the real overlay. */
 object StatusBarContrast {
     fun textColorForNightMode(isNightMode: Boolean): Int =
@@ -101,6 +117,11 @@ data class OverlayDisplayConfig(
     val horizontalOffsetDp: Int = 0,
     val verticalOffsetDp: Int = 0,
     val contentWidthDp: Int = 220,
+    val textOverflowMode: OverlayTextOverflowMode = OverlayTextOverflowMode.AUTO_ADAPTIVE,
+    val codexOverlayStyle: CodexOverlayStyle = CodexOverlayStyle.TEXT,
+    val hideInLandscape: Boolean = true,
+    val screenOffRefreshMode: ScreenOffRefreshMode = ScreenOffRefreshMode.REDUCED_30M,
+    val wifiOnlyAutoRefresh: Boolean = false,
     val refreshIntervalMinutes: Int = 1,
     val autoHideEnabled: Boolean = false,
     val autoHideMinutes: Int = 30
@@ -165,6 +186,14 @@ class OverlayDisplayPreferences(context: Context) {
 
     fun setContentMode(value: BalanceContentMode) = putString(KEY_CONTENT_MODE, value.name)
 
+    fun textOverflowMode(): OverlayTextOverflowMode = enumPreference(
+        KEY_TEXT_OVERFLOW_MODE,
+        OverlayTextOverflowMode.AUTO_ADAPTIVE
+    )
+
+    fun setTextOverflowMode(value: OverlayTextOverflowMode) =
+        putString(KEY_TEXT_OVERFLOW_MODE, value.name)
+
     fun textColor(): StatusBarTextColor = enumPreference(
         KEY_TEXT_COLOR,
         StatusBarTextColor.WHITE
@@ -186,6 +215,48 @@ class OverlayDisplayPreferences(context: Context) {
         val clamped = value.coerceIn(0, 72)
         prefs.edit { putInt(KEY_VERTICAL_OFFSET_DP, clamped) }
         notifyChangedWith { it.copy(verticalOffsetDp = clamped) }
+    }
+
+    fun setOffsets(horizontalDp: Int, verticalDp: Int) {
+        val clampedH = horizontalDp.coerceIn(0, 160)
+        val clampedV = verticalDp.coerceIn(0, 72)
+        prefs.edit {
+            putInt(KEY_HORIZONTAL_OFFSET_DP, clampedH)
+            putInt(KEY_VERTICAL_OFFSET_DP, clampedV)
+        }
+        notifyChangedWith {
+            it.copy(horizontalOffsetDp = clampedH, verticalOffsetDp = clampedV)
+        }
+    }
+
+    fun codexOverlayStyle(): CodexOverlayStyle = enumPreference(
+        KEY_CODEX_OVERLAY_STYLE,
+        CodexOverlayStyle.TEXT
+    )
+
+    fun setCodexOverlayStyle(style: CodexOverlayStyle) =
+        putString(KEY_CODEX_OVERLAY_STYLE, style.name)
+
+    fun hideInLandscape(): Boolean = prefs.getBoolean(KEY_HIDE_IN_LANDSCAPE, true)
+
+    fun setHideInLandscape(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_HIDE_IN_LANDSCAPE, enabled) }
+        notifyChangedWith { it.copy(hideInLandscape = enabled) }
+    }
+
+    fun screenOffRefreshMode(): ScreenOffRefreshMode = enumPreference(
+        KEY_SCREEN_OFF_REFRESH_MODE,
+        ScreenOffRefreshMode.REDUCED_30M
+    )
+
+    fun setScreenOffRefreshMode(mode: ScreenOffRefreshMode) =
+        putString(KEY_SCREEN_OFF_REFRESH_MODE, mode.name)
+
+    fun wifiOnlyAutoRefresh(): Boolean = prefs.getBoolean(KEY_WIFI_ONLY_AUTO_REFRESH, false)
+
+    fun setWifiOnlyAutoRefresh(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_WIFI_ONLY_AUTO_REFRESH, enabled) }
+        notifyChangedWith { it.copy(wifiOnlyAutoRefresh = enabled) }
     }
 
     fun contentWidthDp(): Int = prefs.getInt(KEY_CONTENT_WIDTH_DP, DEFAULT_CONTENT_WIDTH_DP)
@@ -247,6 +318,11 @@ class OverlayDisplayPreferences(context: Context) {
         horizontalOffsetDp = horizontalOffsetDp(),
         verticalOffsetDp = verticalOffsetDp(),
         contentWidthDp = contentWidthDp(),
+        textOverflowMode = textOverflowMode(),
+        codexOverlayStyle = codexOverlayStyle(),
+        hideInLandscape = hideInLandscape(),
+        screenOffRefreshMode = screenOffRefreshMode(),
+        wifiOnlyAutoRefresh = wifiOnlyAutoRefresh(),
         refreshIntervalMinutes = refreshIntervalMinutes(),
         autoHideEnabled = autoHideEnabled(),
         autoHideMinutes = autoHideMinutes()
@@ -288,6 +364,11 @@ class OverlayDisplayPreferences(context: Context) {
         private const val KEY_HORIZONTAL_OFFSET_DP = "status_bar_horizontal_offset_dp"
         private const val KEY_VERTICAL_OFFSET_DP = "status_bar_vertical_adjustment_dp"
         private const val KEY_CONTENT_WIDTH_DP = "status_bar_content_width_dp"
+        private const val KEY_TEXT_OVERFLOW_MODE = "status_bar_text_overflow_mode"
+        private const val KEY_CODEX_OVERLAY_STYLE = "status_bar_codex_overlay_style"
+        private const val KEY_HIDE_IN_LANDSCAPE = "status_bar_hide_in_landscape"
+        private const val KEY_SCREEN_OFF_REFRESH_MODE = "screen_off_refresh_mode"
+        private const val KEY_WIFI_ONLY_AUTO_REFRESH = "wifi_only_auto_refresh"
         private const val KEY_REFRESH_INTERVAL_MINUTES = "refresh_interval_minutes"
         private const val KEY_AUTO_HIDE_ENABLED = "auto_hide_enabled"
         private const val KEY_AUTO_HIDE_MINUTES = "auto_hide_minutes"

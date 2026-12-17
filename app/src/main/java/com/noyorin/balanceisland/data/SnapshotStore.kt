@@ -33,6 +33,7 @@ object SnapshotDetailJson {
             .apply {
                 detail.primary?.let { put("primary", encodeWindow(it)) }
                 detail.secondary?.let { put("secondary", encodeWindow(it)) }
+                detail.accountHandle?.takeIf { it.isNotBlank() }?.let { put("accountHandle", it) }
             }
         is SnapshotDetail.RateLimited -> JSONObject()
             .put("type", "rate_limited")
@@ -85,7 +86,9 @@ object SnapshotDetailJson {
         "plan_quota" -> SnapshotDetail.PlanQuota(
             planType = json.optString("planType", ""),
             primary = json.optJSONObject("primary")?.let(::decodeWindow),
-            secondary = json.optJSONObject("secondary")?.let(::decodeWindow)
+            secondary = json.optJSONObject("secondary")?.let(::decodeWindow),
+            accountHandle = if (json.isNull("accountHandle")) null
+            else json.optString("accountHandle").takeIf { it.isNotBlank() }
         )
         "rate_limited" -> SnapshotDetail.RateLimited(
             retryAtEpochMillis = json.optLong("retryAtEpochMillis", 0L),
@@ -168,10 +171,34 @@ class SnapshotStore(context: Context) {
         prefs.edit { putString(keyFor(snapshot.credentialId), json.toString()) }
     }
 
-    fun get(credential: ApiCredential): BalanceSnapshot {
-        val raw = prefs.getString(keyFor(credential.id), null)
-            ?: legacySnapshot(credential)
-            ?: return BalanceSnapshot.waiting(credential)
+    fun get(summary: CredentialSummary): BalanceSnapshot = get(
+        credentialId = summary.id,
+        provider = summary.provider,
+        accountLabel = summary.label,
+        keySuffix = summary.keySuffix
+    )
+
+    fun get(credential: ApiCredential): BalanceSnapshot = get(
+        credentialId = credential.id,
+        provider = credential.provider,
+        accountLabel = credential.label,
+        keySuffix = credential.keySuffix
+    )
+
+    private fun get(
+        credentialId: String,
+        provider: Provider,
+        accountLabel: String,
+        keySuffix: String
+    ): BalanceSnapshot {
+        val raw = prefs.getString(keyFor(credentialId), null)
+            ?: legacySnapshot(credentialId, provider)
+            ?: return BalanceSnapshot.waiting(
+                credentialId = credentialId,
+                provider = provider,
+                accountLabel = accountLabel,
+                keySuffix = keySuffix
+            )
         return runCatching {
             val json = JSONObject(raw)
             val detail = json.optJSONObject("detail")?.let(SnapshotDetailJson::decode)
@@ -180,14 +207,14 @@ class SnapshotStore(context: Context) {
                     secondaryText = json.optString("secondaryText")
                 )
             BalanceSnapshot(
-                provider = credential.provider,
-                credentialId = credential.id,
-                accountLabel = credential.label,
-                keySuffix = credential.keySuffix,
+                provider = provider,
+                credentialId = credentialId,
+                accountLabel = accountLabel,
+                keySuffix = keySuffix,
                 detail = detail,
                 balanceAmount = if (json.isNull("balanceAmount")) null
                 else json.optDouble("balanceAmount").takeIf(Double::isFinite),
-                currencyCode = json.optString("currencyCode", credential.provider.defaultCurrency),
+                currencyCode = json.optString("currencyCode", provider.defaultCurrency),
                 isManualBalance = json.optBoolean("isManualBalance", false),
                 status = runCatching {
                     SnapshotStatus.valueOf(json.getString("status"))
@@ -199,16 +226,23 @@ class SnapshotStore(context: Context) {
                 balancePeakAmount = if (!json.has("balancePeakAmount") || json.isNull("balancePeakAmount")) null
                 else json.optDouble("balancePeakAmount").takeIf(Double::isFinite)
             )
-        }.getOrElse { BalanceSnapshot.waiting(credential) }
+        }.getOrElse {
+            BalanceSnapshot.waiting(
+                credentialId = credentialId,
+                provider = provider,
+                accountLabel = accountLabel,
+                keySuffix = keySuffix
+            )
+        }
     }
 
     fun remove(credentialId: String) {
         prefs.edit { remove(keyFor(credentialId)) }
     }
 
-    private fun legacySnapshot(credential: ApiCredential): String? {
-        if (!credential.id.startsWith("legacy_")) return null
-        return prefs.getString("snapshot_${credential.provider.name.lowercase()}", null)
+    private fun legacySnapshot(credentialId: String, provider: Provider): String? {
+        if (!credentialId.startsWith("legacy_")) return null
+        return prefs.getString("snapshot_${provider.name.lowercase()}", null)
     }
 
     private fun keyFor(credentialId: String) = "snapshot_$credentialId"

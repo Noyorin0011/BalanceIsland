@@ -89,6 +89,14 @@ object AppLanguagePreferences {
         }
         val baseResources: Resources? = base.resources
         val baseConfig = baseResources?.configuration ?: return base
+        val currentLocale = runCatching {
+            baseConfig.locales.takeIf { !it.isEmpty }?.get(0)
+        }.getOrNull()
+        if (currentLocale != null &&
+            currentLocale.toLanguageTag().equals(locale.toLanguageTag(), ignoreCase = true)
+        ) {
+            return base
+        }
         val configuration = Configuration(baseConfig)
         configuration.setLocale(locale)
         configuration.setLocales(LocaleList(locale))

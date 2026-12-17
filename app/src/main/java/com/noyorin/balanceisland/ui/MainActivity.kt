@@ -6,17 +6,27 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -35,6 +45,9 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val viewModel by viewModels<MainViewModel>()
     private var lastLaunchedAuthorizeUrl: String? = null
+    private lateinit var uiRootContainer: FrameLayout
+    private var activeComposeView: ComposeView? = null
+    private var activeSaveableRegistry: SaveableStateRegistry? = null
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -60,31 +73,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         observeBrowserOAuthLaunch()
-        setContent {
-            val uiState = viewModel.uiState.collectAsStateWithLifecycle().value
-            BalanceIslandTheme(
-                themeMode = uiState.appearanceConfig.themeMode,
-                colorPreset = uiState.appearanceConfig.colorPreset,
-                customAccentHue = uiState.appearanceConfig.customAccentHue
-            ) {
-                MainAppShell(
-                    viewModel = viewModel,
-                    startOverlay = ::startOverlay,
-                    stopOverlay = { IslandOverlayService.stop(this) },
-                    requestQuickSettingsTile = ::requestQuickSettingsTile,
-                    openExternalUrl = ::openUrlInCustomTab,
-                    onPickBackgroundImage = {
-                        pickBackgroundLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    changeLanguage = { language ->
-                        AppLanguagePreferences.set(this, language)
-                        recreate()
-                    }
-                )
-            }
-        }
+        uiRootContainer = FrameLayout(this)
+        setContentView(uiRootContainer)
         handleIncomingIntent(intent)
     }
 
@@ -97,6 +87,89 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.loadCached()
+        attachForegroundUi()
+    }
+
+    override fun onStop() {
+        releaseForegroundUi()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        releaseForegroundUi()
+        super.onDestroy()
+    }
+
+    private fun attachForegroundUi() {
+        if (activeComposeView != null) return
+        val composeView = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                val parentRegistry = LocalSaveableStateRegistry.current
+                val foregroundRegistry = remember(parentRegistry) {
+                    SaveableStateRegistry(
+                        restoredValues = viewModel.savedForegroundUiState(),
+                        canBeSaved = { value ->
+                            value !is Bitmap &&
+                                value !is Context &&
+                                value !is View &&
+                                (parentRegistry?.canBeSaved(value) ?: true)
+                        }
+                    )
+                }
+                DisposableEffect(foregroundRegistry) {
+                    activeSaveableRegistry = foregroundRegistry
+                    onDispose {
+                        if (activeSaveableRegistry === foregroundRegistry) {
+                            activeSaveableRegistry = null
+                        }
+                    }
+                }
+                CompositionLocalProvider(LocalSaveableStateRegistry provides foregroundRegistry) {
+                    val uiState = viewModel.uiState.collectAsStateWithLifecycle().value
+                    BalanceIslandTheme(
+                        themeMode = uiState.appearanceConfig.themeMode,
+                        colorPreset = uiState.appearanceConfig.colorPreset,
+                        customAccentHue = uiState.appearanceConfig.customAccentHue
+                    ) {
+                        MainAppShell(
+                            viewModel = viewModel,
+                            startOverlay = ::startOverlay,
+                            stopOverlay = { IslandOverlayService.stop(this@MainActivity) },
+                            requestQuickSettingsTile = ::requestQuickSettingsTile,
+                            openExternalUrl = ::openUrlInCustomTab,
+                            onPickBackgroundImage = {
+                                pickBackgroundLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            changeLanguage = { language ->
+                                AppLanguagePreferences.set(this@MainActivity, language)
+                                recreate()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        activeComposeView = composeView
+        uiRootContainer.addView(
+            composeView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    private fun releaseForegroundUi() {
+        activeSaveableRegistry?.let { viewModel.saveForegroundUiState(it.performSave()) }
+        activeSaveableRegistry = null
+        activeComposeView?.let { composeView ->
+            composeView.disposeComposition()
+            uiRootContainer.removeView(composeView)
+        }
+        activeComposeView = null
     }
 
     private fun observeBrowserOAuthLaunch() {

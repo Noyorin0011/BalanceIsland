@@ -13,6 +13,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.noyorin.balanceisland.R
+import com.noyorin.balanceisland.data.BalanceSnapshot
+import com.noyorin.balanceisland.display.OverlayDisplayConfig
+import com.noyorin.balanceisland.display.OverlayTextOverflowMode
+import com.noyorin.balanceisland.domain.overlay.DisplayTextFormatter
+import com.noyorin.balanceisland.domain.overlay.OverlayDisplayEngine
 import com.noyorin.balanceisland.localization.AppLanguagePreferences
 import com.noyorin.balanceisland.ui.MainActivity
 
@@ -26,19 +31,65 @@ class OverlayNotificationHelper(private val context: Context) {
                 RUNNING_CHANNEL_ID,
                 strings.getString(R.string.notification_channel_name),
                 NotificationManager.IMPORTANCE_LOW
-            )
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
         )
+        runCatching {
+            notificationManager.deleteNotificationChannel(LEGACY_ICON_CHANNEL_ID)
+        }
     }
 
-    fun buildForegroundNotification(refreshIntervalMinutes: Int): Notification =
-        NotificationCompat.Builder(context, RUNNING_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle(strings.getString(R.string.notification_title))
-            .setContentText(
-                strings.getString(R.string.notification_refresh_interval, refreshIntervalMinutes)
+    fun buildForegroundNotification(
+        config: OverlayDisplayConfig,
+        visibleSnapshots: List<BalanceSnapshot> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): Notification {
+        val localized = strings
+        val providerCounts = visibleSnapshots.groupingBy { it.provider }.eachCount()
+        val summaryLines = visibleSnapshots.map { snapshot ->
+            val hasMulti = (providerCounts[snapshot.provider] ?: 0) > 1
+            val tag = if (hasMulti) {
+                OverlayDisplayEngine.accountQualifierTag(snapshot)
+            } else {
+                ""
+            }
+            val tagPrefix = if (tag.isNotEmpty()) " $tag" else ""
+            val compact = DisplayTextFormatter.compact(
+                context = localized,
+                snapshot = snapshot,
+                showToday = false,
+                nowMillis = nowMillis,
+                overflowMode = OverlayTextOverflowMode.INFINITE_MARQUEE,
+                hasAccountQualifier = tag.isNotEmpty()
             )
+            "${snapshot.provider.displayName}$tagPrefix · $compact"
+        }
+
+        val contentTitle = if (summaryLines.isNotEmpty()) {
+            if (summaryLines.size > 1) {
+                "${summaryLines.first()} (+${summaryLines.size - 1})"
+            } else {
+                summaryLines.first()
+            }
+        } else {
+            localized.getString(R.string.notification_title)
+        }
+        val contentText = if (summaryLines.size > 1) {
+            summaryLines[1]
+        } else {
+            localized.getString(R.string.notification_refresh_interval, config.refreshIntervalMinutes)
+        }
+
+        val builder = NotificationCompat.Builder(context, RUNNING_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle(contentTitle)
+            .setContentText(contentText)
             .setOngoing(true)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(
                 PendingIntent.getActivity(
                     context,
@@ -51,16 +102,45 @@ class OverlayNotificationHelper(private val context: Context) {
             )
             .addAction(
                 0,
-                strings.getString(R.string.notification_stop),
+                localized.getString(R.string.notification_refresh),
                 PendingIntent.getService(
                     context,
-                    1,
+                    REFRESH_ACTION_REQUEST_CODE,
+                    Intent(context, IslandOverlayService::class.java)
+                        .setAction(IslandOverlayService.ACTION_REFRESH),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+            .addAction(
+                0,
+                localized.getString(R.string.notification_stop),
+                PendingIntent.getService(
+                    context,
+                    STOP_ACTION_REQUEST_CODE,
                     Intent(context, IslandOverlayService::class.java)
                         .setAction(IslandOverlayService.ACTION_STOP),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             )
-            .build()
+
+        if (summaryLines.size > 1) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(summaryLines.joinToString("\n")))
+        }
+        return builder.build()
+    }
+
+    fun updateRunningNotification(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        runCatching {
+            notificationManager.notify(RUNNING_NOTIFICATION_ID, notification)
+        }
+    }
 
     fun notifySilentChanges(changes: List<BalanceChangeItem>) {
         if (changes.isEmpty()) return
@@ -119,9 +199,12 @@ class OverlayNotificationHelper(private val context: Context) {
 
     companion object {
         private const val RUNNING_CHANNEL_ID = "balance_island_running"
+        private const val LEGACY_ICON_CHANNEL_ID = "balance_overlay_status_icon"
         private const val CHANGE_CHANNEL_ID = "balance_island_change"
         const val RUNNING_NOTIFICATION_ID = 1001
         private const val CHANGE_NOTIFICATION_ID = 1002
+        private const val STOP_ACTION_REQUEST_CODE = 1
+        private const val REFRESH_ACTION_REQUEST_CODE = 2
         private const val CHANGE_NOTIFICATION_REQUEST_CODE = 1002
     }
 }

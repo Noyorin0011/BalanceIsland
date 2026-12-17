@@ -48,6 +48,45 @@ class OpenAiJwtParserTest {
     }
 
     @Test
+    fun extractsDisplayNameByPriorityAndSkipsEmailLikeName() {
+        val jwt = buildJwt(
+            """
+            {
+              "email": "alice@example.com",
+              "name": "alice@example.com",
+              "https://api.openai.com/profile": {
+                "nickname": "AliceDev",
+                "given_name": "Alice"
+              }
+            }
+            """.trimIndent()
+        )
+        val claims = OpenAiJwtParser.parse(jwt)
+        assertEquals("AliceDev", claims.displayName)
+
+        val topNameJwt = buildJwt(
+            """
+            {
+              "name": "Noyorin",
+              "preferred_username": "noyo_user",
+              "nickname": "Noyo"
+            }
+            """.trimIndent()
+        )
+        assertEquals("Noyorin", OpenAiJwtParser.parse(topNameJwt).displayName)
+
+        val prefUsernameJwt = buildJwt(
+            """
+            {
+              "preferred_username": "codex_pro",
+              "given_name": "Codex"
+            }
+            """.trimIndent()
+        )
+        assertEquals("codex_pro", OpenAiJwtParser.parse(prefUsernameJwt).displayName)
+    }
+
+    @Test
     fun returnsEmptyClaimsForNullOrMalformedJwt() {
         assertEquals(OpenAiJwtClaims(), OpenAiJwtParser.parse(null))
         assertEquals(OpenAiJwtClaims(), OpenAiJwtParser.parse("not-a-jwt"))

@@ -12,7 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 data class ServiceRuntimeState(
     val autoRestartEnabled: Boolean = false,
     val desiredRunning: Boolean = false,
-    val serviceRunning: Boolean = false
+    val serviceRunning: Boolean = false,
+    val dragRepositionEnabled: Boolean = false
 ) {
     val isOverlayActive: Boolean
         get() = serviceRunning || desiredRunning
@@ -22,6 +23,8 @@ data class ServiceRuntimeState(
 class ServiceRuntimePreferences(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    @Volatile
+    private var dragRepositionEnabled: Boolean = false
     private val _runtimeFlow by lazy { MutableStateFlow(readState()) }
     val runtimeFlow: StateFlow<ServiceRuntimeState> get() = _runtimeFlow.asStateFlow()
 
@@ -44,12 +47,22 @@ class ServiceRuntimePreferences(context: Context) {
     fun serviceRunning(): Boolean = prefs.getBoolean(KEY_SERVICE_RUNNING, false)
 
     fun setServiceRunning(running: Boolean) {
+        if (!running) {
+            dragRepositionEnabled = false
+        }
         prefs.edit { putBoolean(KEY_SERVICE_RUNNING, running) }
         emitAndNotifyTile()
     }
 
+    fun setDragRepositionEnabled(enabled: Boolean) {
+        if (dragRepositionEnabled == enabled) return
+        dragRepositionEnabled = enabled
+        _runtimeFlow.value = readState()
+    }
+
     /** Clears both persisted flags when the user explicitly stops the overlay. */
     fun clearRunningState() {
+        dragRepositionEnabled = false
         prefs.edit(commit = true) {
             putBoolean(KEY_DESIRED_RUNNING, false)
             putBoolean(KEY_SERVICE_RUNNING, false)
@@ -60,7 +73,8 @@ class ServiceRuntimePreferences(context: Context) {
     private fun readState(): ServiceRuntimeState = ServiceRuntimeState(
         autoRestartEnabled = autoRestartEnabled(),
         desiredRunning = desiredRunning(),
-        serviceRunning = serviceRunning()
+        serviceRunning = serviceRunning(),
+        dragRepositionEnabled = dragRepositionEnabled
     )
 
     private fun emitAndNotifyTile() {

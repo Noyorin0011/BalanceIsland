@@ -5,9 +5,12 @@ import com.noyorin.balanceisland.data.CredentialSummary
 import com.noyorin.balanceisland.data.Provider
 import com.noyorin.balanceisland.data.QuotaWindow
 import com.noyorin.balanceisland.data.SnapshotDetail
+import com.noyorin.balanceisland.data.SnapshotErrorKind
 import com.noyorin.balanceisland.data.SnapshotStatus
 import com.noyorin.balanceisland.display.BalanceContentMode
+import com.noyorin.balanceisland.display.CodexOverlayStyle
 import com.noyorin.balanceisland.display.OverlayDisplayConfig
+import com.noyorin.balanceisland.display.OverlayTextOverflowMode
 import com.noyorin.balanceisland.display.ProviderDisplayMode
 import com.noyorin.balanceisland.display.StatusBarContrast
 import com.noyorin.balanceisland.display.StatusBarTextColor
@@ -74,11 +77,28 @@ class OverlayDisplayEngineTest {
             rotation = OverlayRotationState(visibleIndex = 0),
             isNightMode = false
         )
-        assertEquals("［1111］", multiDs.accountQualifier)
+        assertEquals("[1111]", multiDs.accountQualifier)
         assertEquals("1111", dsMain.accountDisplayLabel)
         assertFalse(dsMain.accountDisplayLabel.contains("•"))
         assertFalse(dsMain.accountDisplayLabel.contains("*"))
         assertEquals(3, multiDs.entryCount)
+
+        // Single account of a provider omits prefix even with label or handle in both overflow modes.
+        val singleCodexAdaptive = OverlayDisplayEngine.buildRenderModel(
+            snapshots = listOf(codex),
+            config = OverlayDisplayConfig(textOverflowMode = OverlayTextOverflowMode.AUTO_ADAPTIVE),
+            rotation = OverlayRotationState(visibleIndex = 0),
+            isNightMode = false
+        )
+        val singleCodexInfinite = OverlayDisplayEngine.buildRenderModel(
+            snapshots = listOf(codex),
+            config = OverlayDisplayConfig(textOverflowMode = OverlayTextOverflowMode.INFINITE_MARQUEE),
+            rotation = OverlayRotationState(visibleIndex = 0),
+            isNightMode = false
+        )
+        assertEquals("", singleCodexAdaptive.accountQualifier)
+        assertEquals("", singleCodexInfinite.accountQualifier)
+        assertEquals(OverlayTextOverflowMode.INFINITE_MARQUEE, singleCodexInfinite.textOverflowMode)
 
         val pinnedCodex = OverlayDisplayEngine.selectVisible(
             all,
@@ -154,5 +174,110 @@ class OverlayDisplayEngineTest {
 
         val labeled = unlabeled.copy(label = "Prod")
         assertEquals("Prod", labeled.displayLabel)
+    }
+
+    @Test
+    fun multiCodexQualifierPrefersCustomRemarkThenHandleThenEmailAndCapsAtFourChars() {
+        val maskedEmailWithHandle = codex.copy(
+            credentialId = "c1",
+            accountLabel = "no***@gmail.com",
+            detail = SnapshotDetail.PlanQuota(
+                planType = "plus",
+                primary = QuotaWindow(80, 2000L, 18000L),
+                secondary = null,
+                accountHandle = "NoyorinDev"
+            )
+        )
+        val chineseRemark = codex.copy(
+            credentialId = "c2",
+            accountLabel = "主力测试账号",
+            detail = SnapshotDetail.PlanQuota(
+                planType = "pro",
+                primary = QuotaWindow(90, 2000L, 18000L),
+                secondary = null,
+                accountHandle = "Ignored"
+            )
+        )
+        val emailFallbackOnly = codex.copy(
+            credentialId = "c3",
+            accountLabel = "",
+            keySuffix = "8888",
+            detail = SnapshotDetail.PlanQuota(
+                planType = "plus",
+                primary = QuotaWindow(70, 2000L, 18000L),
+                secondary = null,
+                accountHandle = "alice@example.com"
+            )
+        )
+
+        val visible = listOf(maskedEmailWithHandle, chineseRemark, emailFallbackOnly)
+        assertEquals(
+            "[Noyo]",
+            OverlayDisplayEngine.buildRenderModel(
+                snapshots = visible,
+                config = OverlayDisplayConfig(),
+                rotation = OverlayRotationState(visibleIndex = 0),
+                isNightMode = false
+            ).accountQualifier
+        )
+        assertEquals(
+            "[主力测试]",
+            OverlayDisplayEngine.buildRenderModel(
+                snapshots = visible,
+                config = OverlayDisplayConfig(),
+                rotation = OverlayRotationState(visibleIndex = 1),
+                isNightMode = false
+            ).accountQualifier
+        )
+        assertEquals(
+            "[alic]",
+            OverlayDisplayEngine.buildRenderModel(
+                snapshots = visible,
+                config = OverlayDisplayConfig(textOverflowMode = OverlayTextOverflowMode.INFINITE_MARQUEE),
+                rotation = OverlayRotationState(visibleIndex = 2),
+                isNightMode = false
+            ).accountQualifier
+        )
+        assertEquals("开发测试", OverlayDisplayEngine.truncateCodePoints("开发测试账号", 4))
+        assertEquals("Alic", OverlayDisplayEngine.truncateCodePoints("AliceSmith", 4))
+    }
+
+    @Test
+    fun identifiesPlanQuotaSnapshotsAndPropagatesCodexOverlayStyle() {
+        assertTrue(OverlayDisplayEngine.isPlanQuotaSnapshot(codex))
+        assertTrue(
+            OverlayDisplayEngine.isPlanQuotaSnapshot(
+                codex.copy(
+                    detail = SnapshotDetail.RateLimited(
+                        retryAtEpochMillis = 9_999L,
+                        previousDetail = codex.detail
+                    )
+                )
+            )
+        )
+        assertFalse(OverlayDisplayEngine.isPlanQuotaSnapshot(dsMain))
+        assertFalse(
+            OverlayDisplayEngine.isPlanQuotaSnapshot(
+                codex.copy(detail = SnapshotDetail.AuthExpired("expired"))
+            )
+        )
+        assertFalse(
+            OverlayDisplayEngine.isPlanQuotaSnapshot(
+                codex.copy(detail = SnapshotDetail.Error(SnapshotErrorKind.NETWORK))
+            )
+        )
+        assertFalse(
+            OverlayDisplayEngine.isPlanQuotaSnapshot(
+                codex.copy(detail = SnapshotDetail.PlanQuota("plus", null, null))
+            )
+        )
+
+        val gaugeModel = OverlayDisplayEngine.buildRenderModel(
+            snapshots = listOf(codex),
+            config = OverlayDisplayConfig(codexOverlayStyle = CodexOverlayStyle.GAUGE_ICON),
+            rotation = OverlayRotationState(0, false),
+            isNightMode = false
+        )
+        assertEquals(CodexOverlayStyle.GAUGE_ICON, gaugeModel.codexOverlayStyle)
     }
 }

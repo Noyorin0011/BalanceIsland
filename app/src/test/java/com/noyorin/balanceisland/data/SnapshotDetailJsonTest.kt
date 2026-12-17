@@ -17,7 +17,8 @@ class SnapshotDetailJsonTest {
             SnapshotDetail.PlanQuota(
                 planType = "plus",
                 primary = QuotaWindow(85, 1700000000L, 18000L, customLabel = "Gemini"),
-                secondary = QuotaWindow(60, 1700500000L, 604800L)
+                secondary = QuotaWindow(60, 1700500000L, 604800L),
+                accountHandle = "Noyorin"
             ),
             SnapshotDetail.RateLimited(
                 retryAtEpochMillis = 999999L,

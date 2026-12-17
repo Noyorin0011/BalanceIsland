@@ -10,6 +10,7 @@ import com.noyorin.balanceisland.data.Provider
 import com.noyorin.balanceisland.data.QuotaWindow
 import com.noyorin.balanceisland.data.SnapshotDetail
 import com.noyorin.balanceisland.data.SnapshotStatus
+import com.noyorin.balanceisland.domain.overlay.OverlayDisplayEngine
 import com.noyorin.balanceisland.domain.plan.PlanResetDetector
 import com.noyorin.balanceisland.providers.ProviderAdapter
 import com.noyorin.balanceisland.providers.ProviderApiException
@@ -69,6 +70,7 @@ class ChatGptCodexAdapter(
                     }
                     throw oauthEx
                 }
+                activeBundle = refreshed
                 try {
                     fetchUsageJson(refreshed)
                 } catch (retryEx: ProviderApiException) {
@@ -83,7 +85,12 @@ class ChatGptCodexAdapter(
         }
 
         val nowMs = clock.nowEpochMillis()
-        val detail = parseQuota(json, fallbackPlanType = activeBundle.planType, nowMs = nowMs)
+        val detail = parseQuota(
+            json = json,
+            fallbackPlanType = activeBundle.planType,
+            accountHandle = resolveAccountHandle(activeBundle, json),
+            nowMs = nowMs
+        )
         val minRemaining = listOfNotNull(
             detail.primary?.remainingPercent,
             detail.secondary?.remainingPercent
@@ -130,6 +137,7 @@ class ChatGptCodexAdapter(
     private fun parseQuota(
         json: JSONObject,
         fallbackPlanType: String?,
+        accountHandle: String?,
         nowMs: Long
     ): SnapshotDetail.PlanQuota {
         val rateLimit = json.optJSONObject("rate_limit") ?: json
@@ -137,9 +145,34 @@ class ChatGptCodexAdapter(
         return SnapshotDetail.PlanQuota(
             planType = planType,
             primary = rateLimit.optJSONObject("primary_window")?.toQuotaWindow(nowMs),
-            secondary = rateLimit.optJSONObject("secondary_window")?.toQuotaWindow(nowMs)
+            secondary = rateLimit.optJSONObject("secondary_window")?.toQuotaWindow(nowMs),
+            accountHandle = accountHandle
         )
     }
+
+    private fun resolveAccountHandle(bundle: OAuthTokenBundle, json: JSONObject): String? {
+        bundle.resolvedDisplayName()?.let { return it }
+        val userObj = json.optJSONObject("user")
+        for (key in HANDLE_NAME_KEYS) {
+            val candidate = json.optNonEmailString(key) ?: userObj?.optNonEmailString(key)
+            if (candidate != null) return candidate
+        }
+        val email = bundle.resolvedEmail()
+            ?: json.optNonBlankString("email")
+            ?: userObj?.optNonBlankString("email")
+            ?: return null
+        val prefix = email.substringBefore('@').ifBlank { email }.trim()
+        return OverlayDisplayEngine.truncateCodePoints(prefix, MAX_EMAIL_HANDLE_CHARS)
+            .takeIf { it.isNotBlank() }
+    }
+
+    private fun JSONObject.optNonBlankString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return optString(key).trim().takeIf { it.isNotBlank() }
+    }
+
+    private fun JSONObject.optNonEmailString(key: String): String? =
+        optNonBlankString(key)?.takeIf { !it.contains('@') }
 
     private fun JSONObject.toQuotaWindow(nowMs: Long): QuotaWindow? {
         if (!has("used_percent")) return null
@@ -182,5 +215,7 @@ class ChatGptCodexAdapter(
 
     companion object {
         private const val USER_AGENT = "BalanceIsland/1.0"
+        private const val MAX_EMAIL_HANDLE_CHARS = 4
+        private val HANDLE_NAME_KEYS = listOf("name", "username", "nickname")
     }
 }

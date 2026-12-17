@@ -2,9 +2,12 @@ package com.noyorin.balanceisland.domain.overlay
 
 import com.noyorin.balanceisland.data.BalanceSnapshot
 import com.noyorin.balanceisland.data.Provider
+import com.noyorin.balanceisland.data.SnapshotDetail
 import com.noyorin.balanceisland.data.SnapshotStatus
 import com.noyorin.balanceisland.display.BalanceContentMode
+import com.noyorin.balanceisland.display.CodexOverlayStyle
 import com.noyorin.balanceisland.display.OverlayDisplayConfig
+import com.noyorin.balanceisland.display.OverlayTextOverflowMode
 import com.noyorin.balanceisland.display.ProviderDisplayMode
 import com.noyorin.balanceisland.display.StatusBarContrast
 import com.noyorin.balanceisland.display.StatusBarVisualStyle
@@ -61,7 +64,9 @@ data class OverlayRenderModel(
     val outlineColorArgb: Int?,
     val outlineRadiusDp: Float,
     val iconSizeDp: Int,
-    val contentWidthDp: Int
+    val contentWidthDp: Int,
+    val textOverflowMode: OverlayTextOverflowMode = OverlayTextOverflowMode.AUTO_ADAPTIVE,
+    val codexOverlayStyle: CodexOverlayStyle = CodexOverlayStyle.TEXT
 )
 
 object OverlayDisplayEngine {
@@ -69,6 +74,19 @@ object OverlayDisplayEngine {
     const val CRITICAL_COLOR_ARGB = 0xFFFF5260.toInt()
     const val ERROR_COLOR_ARGB = 0xFFFF6470.toInt()
     const val TRANSLUCENT_PILL_BG_ARGB = 0x9E000000.toInt()
+    private const val MAX_ACCOUNT_TAG_CHARS = 4
+
+    fun truncateCodePoints(raw: String, maxCodePoints: Int = MAX_ACCOUNT_TAG_CHARS): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || maxCodePoints <= 0) return ""
+        var index = 0
+        var count = 0
+        while (index < trimmed.length && count < maxCodePoints) {
+            index += Character.charCount(trimmed.codePointAt(index))
+            count++
+        }
+        return trimmed.substring(0, index)
+    }
 
     fun selectVisible(
         snapshots: List<BalanceSnapshot>,
@@ -128,13 +146,7 @@ object OverlayDisplayEngine {
         val sameProviderCount = snapshot?.let { selected ->
             visible.count { it.provider == selected.provider }
         } ?: 0
-        val qualifier = if (snapshot != null &&
-            (sameProviderCount > 1 || snapshot.accountLabel.isNotBlank())
-        ) {
-            "［${snapshot.accountDisplayLabel}］"
-        } else {
-            ""
-        }
+        val qualifier = resolveAccountQualifier(snapshot = snapshot, sameProviderCount = sameProviderCount)
         val showToday = config.contentMode == BalanceContentMode.TODAY_AND_BALANCE ||
             (config.contentMode == BalanceContentMode.AUTO_ROTATE && normalized.showTodayDetail)
 
@@ -148,8 +160,66 @@ object OverlayDisplayEngine {
             backgroundColorArgb = backgroundColorArgb,
             outlineColorArgb = outlineColorArgb,
             outlineRadiusDp = outlineRadiusDp,
-            iconSizeDp = if (hasBackgroundPill) 15 else 17,
-            contentWidthDp = config.contentWidthDp
+            iconSizeDp = if (hasBackgroundPill) 13 else 15,
+            contentWidthDp = config.contentWidthDp,
+            textOverflowMode = config.textOverflowMode,
+            codexOverlayStyle = config.codexOverlayStyle
         )
+    }
+
+    fun isPlanQuotaSnapshot(snapshot: BalanceSnapshot?): Boolean {
+        if (snapshot == null) return false
+        val plan = when (val detail = snapshot.detail) {
+            is SnapshotDetail.PlanQuota -> detail
+            is SnapshotDetail.RateLimited -> {
+                if (snapshot.updatedAtEpochMillis > 0L) {
+                    unwrapPlanQuota(detail.previousDetail)
+                } else {
+                    null
+                }
+            }
+            else -> null
+        } ?: return false
+        return plan.primary != null || plan.secondary != null
+    }
+
+    private tailrec fun unwrapPlanQuota(detail: SnapshotDetail?): SnapshotDetail.PlanQuota? =
+        when (detail) {
+            is SnapshotDetail.PlanQuota -> detail
+            is SnapshotDetail.RateLimited -> unwrapPlanQuota(detail.previousDetail)
+            else -> null
+        }
+
+    private fun resolveAccountQualifier(
+        snapshot: BalanceSnapshot?,
+        sameProviderCount: Int
+    ): String {
+        if (snapshot == null || sameProviderCount <= 1) return ""
+        return accountQualifierTag(snapshot)
+    }
+
+    fun accountQualifierTag(snapshot: BalanceSnapshot): String {
+        val rawLabel = snapshot.accountLabel.trim()
+        val planHandle = resolvePlanAccountHandle(snapshot.detail)?.trim()
+        val source = rawLabel.takeIf { it.isNotBlank() && !isAutoMaskedEmail(it) }
+            ?: planHandle?.takeIf { it.isNotBlank() }
+            ?: rawLabel.takeIf { it.isNotBlank() }
+            ?: snapshot.keySuffix.trim().takeIf { it.isNotBlank() }
+            ?: snapshot.provider.displayName
+        val candidate = if (source.contains('@') && !isAutoMaskedEmail(source)) {
+            source.substringBefore('@').ifBlank { source }
+        } else {
+            source
+        }
+        val shortTag = truncateCodePoints(candidate, MAX_ACCOUNT_TAG_CHARS)
+        return if (shortTag.isEmpty()) "" else "[$shortTag]"
+    }
+
+    private fun isAutoMaskedEmail(raw: String): Boolean = raw.contains("***@")
+
+    private fun resolvePlanAccountHandle(detail: SnapshotDetail): String? = when (detail) {
+        is SnapshotDetail.PlanQuota -> detail.accountHandle
+        is SnapshotDetail.RateLimited -> detail.previousDetail?.let(::resolvePlanAccountHandle)
+        else -> null
     }
 }

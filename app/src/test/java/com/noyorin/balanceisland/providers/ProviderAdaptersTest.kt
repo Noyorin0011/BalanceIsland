@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import java.util.Base64
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -187,6 +188,65 @@ class ProviderAdaptersTest {
         val retryReq = server.takeRequest()
         assertEquals("Bearer fresh_at", retryReq.getHeader("Authorization"))
         assertEquals("acct_999", retryReq.getHeader("ChatGPT-Account-Id"))
+    }
+
+    @Test
+    fun chatGptCodexPopulatesAccountHandleFromDisplayNameAndEmailFallback() {
+        val vault = FakeCredentialVault()
+        val header = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"alg":"RS256"}""".toByteArray(Charsets.UTF_8))
+        val payload = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"name":"Noyorin","email":"noyorin@example.com"}""".toByteArray(Charsets.UTF_8))
+        val withNameBundle = OAuthTokenBundle(
+            accessToken = "at_named",
+            refreshToken = "rt_named",
+            idToken = "$header.$payload.sig",
+            accountId = "acct_named",
+            email = "noyorin@example.com",
+            planType = "plus",
+            expiresAtEpochMillis = fixedClock.nowEpochMillis() + 60 * 60_000L
+        )
+        val namedCred = vault.addOrUpdateOAuthCredential(
+            provider = Provider.CHATGPT_CODEX,
+            subjectKey = "acct_named",
+            label = "",
+            secretJson = withNameBundle.toJson(),
+            keySuffix = "name"
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000}}}"""
+            )
+        )
+        val oauthClient = OpenAiOAuthClient(OkHttpClient(), fixedClock, baseUrl())
+        val adapter = ChatGptCodexAdapter(http, oauthClient, vault, { null }, fixedClock, baseUrl())
+        val namedDetail = adapter.fetch(namedCred).snapshot.detail as SnapshotDetail.PlanQuota
+        assertEquals("Noyorin", namedDetail.accountHandle)
+
+        // When no display name or username is available, fallback truncates unmasked email local-part to 4 chars.
+        val emailOnlyBundle = OAuthTokenBundle(
+            accessToken = "at_email",
+            refreshToken = "rt_email",
+            idToken = "",
+            accountId = "acct_email",
+            email = "workaccount@example.com",
+            planType = "plus",
+            expiresAtEpochMillis = fixedClock.nowEpochMillis() + 60 * 60_000L
+        )
+        val emailCred = vault.addOrUpdateOAuthCredential(
+            provider = Provider.CHATGPT_CODEX,
+            subjectKey = "acct_email",
+            label = "",
+            secretJson = emailOnlyBundle.toJson(),
+            keySuffix = "mail"
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":15,"limit_window_seconds":18000}}}"""
+            )
+        )
+        val emailDetail = adapter.fetch(emailCred).snapshot.detail as SnapshotDetail.PlanQuota
+        assertEquals("work", emailDetail.accountHandle)
     }
 
     @Test

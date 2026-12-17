@@ -9,11 +9,25 @@ data class OAuthTokenBundle(
     val accountId: String?,
     val email: String?,
     val planType: String?,
-    val expiresAtEpochMillis: Long?
+    val expiresAtEpochMillis: Long?,
+    val displayName: String? = null
 ) {
     fun isExpiringSoon(nowMillis: Long, bufferMillis: Long = DEFAULT_EXPIRY_BUFFER_MS): Boolean {
         val expiresAt = expiresAtEpochMillis ?: return false
         return nowMillis + bufferMillis >= expiresAt
+    }
+
+    fun resolvedDisplayName(): String? {
+        val explicit = displayName?.trim()?.takeIf { it.isNotBlank() && !it.contains('@') }
+        if (explicit != null) return explicit
+        return OpenAiJwtParser.parse(idToken).displayName
+            ?: OpenAiJwtParser.parse(accessToken).displayName
+    }
+
+    fun resolvedEmail(): String? {
+        return email?.trim()?.takeIf { it.isNotBlank() }
+            ?: OpenAiJwtParser.parse(idToken).email
+            ?: OpenAiJwtParser.parse(accessToken).email
     }
 
     fun toJson(): String = JSONObject()
@@ -24,6 +38,7 @@ data class OAuthTokenBundle(
             if (!accountId.isNullOrBlank()) put("account_id", accountId)
             if (!email.isNullOrBlank()) put("email", email)
             if (!planType.isNullOrBlank()) put("plan_type", planType)
+            if (!displayName.isNullOrBlank()) put("display_name", displayName)
             if (expiresAtEpochMillis != null && expiresAtEpochMillis > 0L) {
                 put("expires_at_ms", expiresAtEpochMillis)
             }
@@ -50,7 +65,9 @@ data class OAuthTokenBundle(
                 accountId = json.optString("account_id").takeIf { it.isNotBlank() },
                 email = json.optString("email").takeIf { it.isNotBlank() },
                 planType = json.optString("plan_type").takeIf { it.isNotBlank() },
-                expiresAtEpochMillis = json.optLong("expires_at_ms", 0L).takeIf { it > 0L }
+                expiresAtEpochMillis = json.optLong("expires_at_ms", 0L).takeIf { it > 0L },
+                displayName = if (json.isNull("display_name")) null
+                else json.optString("display_name").takeIf { it.isNotBlank() }
             )
         }.getOrNull()
 

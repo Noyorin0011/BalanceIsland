@@ -18,8 +18,11 @@ import com.noyorin.balanceisland.display.AppDesignStyle
 import com.noyorin.balanceisland.display.AppThemeColorPreset
 import com.noyorin.balanceisland.display.AppThemeMode
 import com.noyorin.balanceisland.display.BalanceContentMode
+import com.noyorin.balanceisland.display.CodexOverlayStyle
 import com.noyorin.balanceisland.display.OverlayDisplayConfig
+import com.noyorin.balanceisland.display.OverlayTextOverflowMode
 import com.noyorin.balanceisland.display.ProviderDisplayMode
+import com.noyorin.balanceisland.display.ScreenOffRefreshMode
 import com.noyorin.balanceisland.display.StatusBarPositionPreset
 import com.noyorin.balanceisland.display.StatusBarTextColor
 import com.noyorin.balanceisland.display.StatusBarVisualStyle
@@ -74,6 +77,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val oauthManager = container.openAiOAuthLoginManager
 
     private val transient = MutableStateFlow(TransientUiState())
+    private var savedForegroundUiState: Map<String, List<Any?>>? = null
+
+    fun saveForegroundUiState(state: Map<String, List<Any?>>) {
+        savedForegroundUiState = state.takeIf { it.isNotEmpty() }
+    }
+
+    fun savedForegroundUiState(): Map<String, List<Any?>>? = savedForegroundUiState
 
     val uiState: StateFlow<MainUiState> = combine(
         combine(
@@ -117,16 +127,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = MainUiState(
-            credentials = keyStore.summaries(),
-            snapshots = repository.cached(),
-            accountSettings = keyStore.summaries().associate { it.id to accountSettingsStore.get(it.id) },
-            displayConfig = displayPreferences.currentConfig(),
-            appearanceConfig = backgroundPreferences.currentConfig(),
-            runtimeState = runtimePreferences.runtimeFlow.value,
-            oauthLoginState = oauthManager.state.value,
-            currentLanguage = AppLanguagePreferences.current(application)
-        )
+        initialValue = run {
+            val initialCredentials = keyStore.credentialsFlow.value
+            MainUiState(
+                credentials = initialCredentials,
+                snapshots = repository.cached(),
+                accountSettings = initialCredentials.associate { it.id to accountSettingsStore.get(it.id) },
+                displayConfig = displayPreferences.currentConfig(),
+                appearanceConfig = backgroundPreferences.currentConfig(),
+                runtimeState = runtimePreferences.runtimeFlow.value,
+                oauthLoginState = oauthManager.state.value,
+                currentLanguage = AppLanguagePreferences.current(application)
+            )
+        }
     )
 
     fun recommendedRefreshIntervalMinutes(provider: Provider): Int =
@@ -304,6 +317,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDisplayMode(mode: ProviderDisplayMode) = displayPreferences.setMode(mode)
     fun setProviderGroup(providers: Set<Provider>) = displayPreferences.setProviderGroup(providers)
     fun setContentMode(mode: BalanceContentMode) = displayPreferences.setContentMode(mode)
+    fun setTextOverflowMode(mode: OverlayTextOverflowMode) =
+        displayPreferences.setTextOverflowMode(mode)
+    fun setCodexOverlayStyle(style: CodexOverlayStyle) =
+        displayPreferences.setCodexOverlayStyle(style)
+    fun setHideInLandscape(enabled: Boolean) = displayPreferences.setHideInLandscape(enabled)
+    fun setDragRepositionEnabled(enabled: Boolean) =
+        runtimePreferences.setDragRepositionEnabled(enabled)
+    fun setScreenOffRefreshMode(mode: ScreenOffRefreshMode) =
+        displayPreferences.setScreenOffRefreshMode(mode)
+    fun setWifiOnlyAutoRefresh(enabled: Boolean) =
+        displayPreferences.setWifiOnlyAutoRefresh(enabled)
     fun setPositionPreset(preset: StatusBarPositionPreset) = displayPreferences.setPosition(preset)
     fun setHorizontalOffsetDp(value: Int) = displayPreferences.setHorizontalOffsetDp(value)
     fun setVerticalOffsetDp(value: Int) = displayPreferences.setVerticalOffsetDp(value)

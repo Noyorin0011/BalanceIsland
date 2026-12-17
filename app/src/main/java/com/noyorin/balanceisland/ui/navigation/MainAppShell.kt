@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -132,6 +133,7 @@ import com.styropyr0.prismal.effects.prismalLens
 import com.styropyr0.prismal.interactive.PrismalPressRipple
 import com.styropyr0.prismal.interactive.PrismalSpringMotion
 import com.styropyr0.prismal.shapes.PrismalCapsule
+import com.styropyr0.prismal.sources.emptyGlassSource
 import com.styropyr0.prismal.sources.prismalGlassLayer
 import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import com.styropyr0.prismal.sources.rememberPrismalMergedSource
@@ -187,7 +189,7 @@ fun MainAppShell(
             }
         }
     }
-    val tabScrollStates = remember { List(AppTab.entries.size) { ScrollState(0) } }
+    val tabScrollStates = List(AppTab.entries.size) { rememberScrollState() }
 
     var helpDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showAppearanceSheet by rememberSaveable { mutableStateOf(false) }
@@ -209,8 +211,22 @@ fun MainAppShell(
     val hasCustomWallpaper = state.appearanceConfig.customImageEnabled &&
         !state.appearanceConfig.customImagePath.isNullOrBlank()
 
-    val wallpaperLayer = rememberPrismalGlassLayer()
-    val pageLayer = rememberPrismalGlassLayer()
+    val wallpaperLayer = if (designStyle == AppDesignStyle.LIQUID_GLASS) {
+        rememberPrismalGlassLayer()
+    } else {
+        null
+    }
+    val contentLayer = if (designStyle == AppDesignStyle.LIQUID_GLASS) {
+        rememberPrismalGlassLayer()
+    } else {
+        null
+    }
+    val wallpaperBackdrop: PrismalBackdrop = wallpaperLayer ?: emptyGlassSource()
+    val pageBackdrop: PrismalBackdrop = if (wallpaperLayer != null && contentLayer != null) {
+        rememberPrismalMergedSource(wallpaperLayer, contentLayer)
+    } else {
+        emptyGlassSource()
+    }
     val staticLuminance = remember(
         isDarkTheme,
         hasCustomWallpaper,
@@ -232,11 +248,11 @@ fun MainAppShell(
         !showAppearanceSheet &&
         helpDialog == null &&
         state.keyCheckError == null
-    val environment = remember(designStyle, wallpaperLayer, pageLayer, isDarkTheme, frostIntensity, dropdownHost) {
+    val environment = remember(designStyle, wallpaperBackdrop, pageBackdrop, isDarkTheme, frostIntensity, dropdownHost) {
         GlassEnvironment(
             designStyle = designStyle,
-            wallpaperBackdrop = wallpaperLayer,
-            pageBackdrop = pageLayer,
+            wallpaperBackdrop = wallpaperBackdrop,
+            pageBackdrop = pageBackdrop,
             luminance = luminanceProvider,
             isDarkTheme = isDarkTheme,
             frostIntensity = frostIntensity,
@@ -340,19 +356,20 @@ fun MainAppShell(
                     }
                 }
             } else {
-                // Captured page layer: backdrop + scrolled cards behind faded top bar (sampled by floating dock & menus).
+                AppBackgroundCanvas(
+                    config = state.appearanceConfig,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer()
+                        .then(if (wallpaperLayer != null) Modifier.prismalGlassLayer(wallpaperLayer) else Modifier)
+                )
+
+                // Captured foreground content layer (cards + faded viewport + top header), merged with static wallpaperLayer for floating dock & menus.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .prismalGlassLayer(pageLayer)
+                        .then(if (contentLayer != null) Modifier.prismalGlassLayer(contentLayer) else Modifier)
                 ) {
-                    AppBackgroundCanvas(
-                        config = state.appearanceConfig,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .prismalGlassLayer(wallpaperLayer)
-                    )
-
                     TopFadedPagerViewport(
                         pagerState = pagerState,
                         pagerScrollEnabled = pagerScrollEnabled,
@@ -398,7 +415,7 @@ fun MainAppShell(
                         pagePositionProvider = pagePositionProvider,
                         isPagerScrollingProvider = isPagerScrollingProvider,
                         onTabSelected = navigateToTab,
-                        backdrop = pageLayer,
+                        backdrop = pageBackdrop,
                         tabsCount = AppTab.entries.size,
                         isDarkTheme = isDarkTheme,
                         adaptiveLuminance = false,
@@ -448,7 +465,7 @@ fun MainAppShell(
                     Box(modifier = Modifier.size(50.dp)) {
                         PrismalGlassButton(
                             onClick = { if (overlayActive) stopOverlay() else startOverlay() },
-                            backdrop = pageLayer,
+                            backdrop = pageBackdrop,
                             modifier = Modifier.fillMaxSize(),
                             adaptiveLuminance = false,
                             luminance = luminanceProvider,
@@ -496,7 +513,7 @@ fun MainAppShell(
                         .padding(horizontal = 20.dp, vertical = 84.dp)
                 ) { data ->
                     AeroGlassCard(
-                        backdrop = pageLayer,
+                        backdrop = pageBackdrop,
                         cornerRadius = 16.dp,
                         provideNestedLayer = false,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
@@ -859,6 +876,10 @@ private fun TabContentBody(
             onSetDisplayMode = viewModel::setDisplayMode,
             onSetProviderGroup = viewModel::setProviderGroup,
             onSetContentMode = viewModel::setContentMode,
+            onSetTextOverflowMode = viewModel::setTextOverflowMode,
+            onSetCodexOverlayStyle = viewModel::setCodexOverlayStyle,
+            onSetHideInLandscape = viewModel::setHideInLandscape,
+            onSetDragRepositionEnabled = viewModel::setDragRepositionEnabled,
             onSetPositionPreset = viewModel::setPositionPreset,
             onSetHorizontalOffsetDp = viewModel::setHorizontalOffsetDp,
             onSetVerticalOffsetDp = viewModel::setVerticalOffsetDp,
@@ -877,6 +898,8 @@ private fun TabContentBody(
             onSetBackgroundDimAlpha = viewModel::setBackgroundDimAlpha,
             onSetFrostIntensity = viewModel::setGlassFrostIntensity,
             onSaveRefreshAndAutoHide = viewModel::saveRefreshAndAutoHide,
+            onSetScreenOffRefreshMode = viewModel::setScreenOffRefreshMode,
+            onSetWifiOnlyAutoRefresh = viewModel::setWifiOnlyAutoRefresh,
             onSetAutoRestart = viewModel::setAutoRestartEnabled,
             onRequestQuickSettingsTile = requestQuickSettingsTile,
             onChangeLanguage = changeLanguage

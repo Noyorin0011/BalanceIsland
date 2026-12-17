@@ -210,6 +210,55 @@ class BalanceRepositoryTest {
         assertEquals(2, calls.get())
     }
 
+    @Test
+    fun cachedHeartbeatAndThrottledRefreshDoNotDecryptCredentials() = runBlocking {
+        val context = inMemoryContext()
+        val vault = InMemoryVault()
+        vault.addCredential(Provider.DEEPSEEK, "DS", "sk-ds-123456")
+        val calls = AtomicInteger(0)
+        val adapter = object : ProviderAdapter {
+            override val provider = Provider.DEEPSEEK
+            override val recommendedRefreshIntervalMinutes = 3
+            override val tracksLocalDailyUsage = false
+            override val iconSpec = ProviderIconSpec(1)
+            override fun fetch(credential: ApiCredential): ProviderFetchOutcome {
+                calls.incrementAndGet()
+                return ProviderFetchOutcome(
+                    BalanceSnapshot(
+                        provider = Provider.DEEPSEEK,
+                        credentialId = credential.id,
+                        accountLabel = credential.label,
+                        keySuffix = credential.keySuffix,
+                        detail = SnapshotDetail.Balance(),
+                        balanceAmount = 20.0,
+                        currencyCode = "CNY",
+                        isManualBalance = false,
+                        status = SnapshotStatus.OK,
+                        updatedAtEpochMillis = clock.nowEpochMillis()
+                    )
+                )
+            }
+        }
+        val repo = buildRepo(context = context, vault = vault, adapters = listOf(adapter))
+
+        assertEquals(0, vault.credentialsCalls.get())
+        assertEquals(1, repo.cached().size)
+        assertEquals(3, repo.schedulerHeartbeatMinutes(10))
+        assertEquals(0, vault.credentialsCalls.get())
+
+        repo.refreshAll(force = true)
+        assertEquals(1, calls.get())
+        assertEquals(1, vault.credentialsCalls.get())
+
+        // Within 30s force spacing, no network attempt is needed so credentials() must not run.
+        nowMs += 5_000L
+        val throttled = repo.refreshAll(force = true)
+        assertEquals(1, throttled.size)
+        assertEquals(20.0, throttled[0].balanceAmount!!, 0.001)
+        assertEquals(1, calls.get())
+        assertEquals(1, vault.credentialsCalls.get())
+    }
+
     private fun buildRepo(
         context: Context,
         vault: CredentialVault,
@@ -278,8 +327,12 @@ class BalanceRepositoryTest {
     private class InMemoryVault : CredentialVault {
         private val list = mutableListOf<ApiCredential>()
         private val flow = MutableStateFlow<List<CredentialSummary>>(emptyList())
+        val credentialsCalls = AtomicInteger(0)
         override val credentialsFlow: StateFlow<List<CredentialSummary>> = flow
-        override fun credentials() = list.toList()
+        override fun credentials(): List<ApiCredential> {
+            credentialsCalls.incrementAndGet()
+            return list.toList()
+        }
         override fun summaries() = list.map { CredentialSummary(it.id, it.provider, it.label, it.keySuffix, it.authType) }
         override fun addCredential(provider: Provider, label: String, apiKey: String): ApiCredential {
             val c = ApiCredential("cred_${list.size + 1}", provider, label, apiKey, apiKey.takeLast(4))
