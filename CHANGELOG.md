@@ -9,14 +9,19 @@ Balance Island 的版本变化统一记录在本文件中，新版本排列在�
 - 将工程按 `core`、`di`、`domain`、`providers`、`data`、`service`、`ui` 分层重构，保持与 v0.9.2 相同的应用 ID、Keystore 别名与存储键实现无损覆盖升级。
 - 彻底移除旧版 WebView 实验区、`ExperimentalPlanActivity` 及 `androidx.webkit` 依赖。
 - 将 ChatGPT / Codex 提升为一等公民，通过原生 OpenAI OAuth 2.0（Custom Tabs PKCE 环回回调 + Device Code 备用登录）接入 `chatgpt.com/backend-api/wham/usage`，Refresh Token 由 `SecureKeyStore` 加密持久化并自动轮换。
+- 新增「自定义 JSON 源」，自动识别余额、预算与多窗口套餐配额；公网强制 HTTPS，本机/局域网/Tailscale 允许 HTTP，完整配置加密保存。
 
-### 自定义 JSON 源与体验优化
+### Aero / PrismalAGSL 双风格 UI 与主题定制
 
-- 新增“自定义 JSON 源”，自动识别余额、预算与多窗口套餐配额（支持自定义窗口名称，可配合电脑端官方 CLI 桥接使用）；公网强制 HTTPS，本机/局域网/Tailscale 允许 HTTP，完整配置加密保存。
-- 界面切换为底部 4 栏 Material 3 导航与紧凑控件排布；“额度警告与手动余额”改为下拉选择账户/Key 编辑，并支持从“已保存账户”点击联动。
-- 修复 `SecureKeyStore` 解密失败静默清空索引、Android 9/10 刘海屏裁剪模式兼容、`backup_rules.xml` 数据备份规则、悬浮窗 View 复用及展示文案与缓存解耦。
-- 包含 PR #8 的后台自动重启持久化与幂等浮岛恢复修复。
-- 五套语言资源同步至 249 个 string key；单元测试、Kotlin 零警告编译、Android Lint 与 Release 签名真机覆盖升级验证通过。
+- 新增基于 PrismalAGSL 的 Aero 磨砂 / 液态玻璃主题与 Material 3 双风格切换，配备底部 4 栏紧凑导航（概览 / 账户 / 浮岛 / 系统）、主题色选择器（精选配色 + 自定义色相）与自定义背景图。
+- “额度警告与手动余额”改为下拉选择账户/Key 编辑并支持从“已保存账户”点击联动；修复 `SecureKeyStore` 异常索引处理、刘海屏裁剪模式兼容与 `backup_rules.xml` 备份规则，并合并 PR #8 后台自动重启恢复。
+
+### 性能功耗优化与 Codex 浮岛增强
+
+- 前台退后台在 `MainActivity.onStop()` 自动释放 Compose/AGSL 重渲染层并隔离壁纸与内容图层；浮岛跑马灯改为 20 fps 预渲染低耗文字渲染并增加可见性/息屏门控。
+- 压缩 Codex 倒计时显示格式，支持 `AUTO_ADAPTIVE`（按宽度自动分级 + 单圈提示）与 `INFINITE_MARQUEE` 切换、优先读取 JWT `displayName`（失败回退 4 字符邮箱）及多账户 4 字符标签。
+- 新增悬浮窗 OpenAI 风格双弧圆形表盘图标（文字/图标二选一）、运行时拖动位置校准、横屏自动隐藏、随系统 DPI / 开发者选项最小宽度实时缩放、息屏降频/暂停与仅 Wi-Fi 刷新策略及前台通知摘要/立即刷新操作。
+- 五套语言资源同步至 335 个 string key；92 项 JVM 单元测试、Android Lint、Debug 与 Release 构建验证通过。
 
 ## 0.9.2
 
